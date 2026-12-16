@@ -1198,11 +1198,11 @@ def validate_model(model: Any) -> Dict[str, Any]:
             extra_tiers = [t for t in ("SAM", "SOM") if t in all_planned_tiers]
             if extra_tiers and "TAM" in title_up and any(t not in title_up for t in extra_tiers):
                 planned_str = "/".join(t for t in ("TAM", "SAM", "SOM") if t in all_planned_tiers)
-                add_warn(
-                    "TITLE_TIER_MISMATCH",
-                    "title",
-                    f"模型已包含 {planned_str} 层级，但标题 `{model.get('title')}` 仍只写到 TAM，建议同步更新标题以免误导读者。",
-                )
+                msg = f"模型已包含 {planned_str} 层级，但标题 `{model.get('title')}` 仍只写到 TAM，请同步更新标题以免误导读者。"
+                if status == "confirmed":
+                    add_err("TITLE_TIER_MISMATCH", "title", msg)
+                else:
+                    add_warn("TITLE_TIER_MISMATCH", "title", msg)
 
     # 3. Evidences audit (C-tier ban + required fields)
     evidences = model.get("evidences")
@@ -1236,11 +1236,11 @@ def validate_model(model: Any) -> Dict[str, Any]:
             if tier == "A":
                 surl = str(ev.get("source_url") or "").strip()
                 if not surl:
-                    add_warn(
-                        "A_TIER_URL_MISSING",
-                        f"evidences.{eid}.source_url",
-                        "A 级权威证据未填写 `source_url` 原文链接；请补充可核验的一手公开链接以防凭记忆编数（确无公开网页请写清原文档全称）。",
-                    )
+                    msg = "A 级权威证据未填写 `source_url` 原文链接；请补充政府/协会/财报/央媒一手公开链接以防凭记忆编数，或如实降级为 `B` 级源。"
+                    if status == "confirmed":
+                        add_err("A_TIER_URL_MISSING", f"evidences.{eid}.source_url", msg)
+                    else:
+                        add_warn("A_TIER_URL_MISSING", f"evidences.{eid}.source_url", msg)
                 else:
                     bad_dom = _match_suspect_a_domain(surl)
                     if bad_dom:
@@ -1572,25 +1572,47 @@ def validate_model(model: Any) -> Dict[str, Any]:
                     out_s |= _collect_reachable_nodes(v, visited)
             return out_s
 
-        # Historical actual paths should not smuggle ungrounded placeholder guesses as "actuals"
+        # Zero-placeholder historical base guard:
+        # 1) Historical actual paths (ACTUAL / ACTUAL_SEGMENT) must NEVER contain placeholder guesses;
+        # 2) Forecast paths must NEVER use a placeholder guess as a historical starting base (e.g. cagr_project base or _{hist_yr} base).
+        hist_yr_suffixes = tuple(f"_{hy}" for hy, ht in horizon_years.items() if ht == "historical")
         for pid, pobj in paths.items():
             if not isinstance(pobj, dict):
                 continue
             ttier = str(pobj.get("target_tier") or "").upper()
+            p_tyr = pobj.get("target_year")
+            out_id = get_path_output_node_id(pobj)
+            if not out_id:
+                continue
             if ttier in ("ACTUAL", "ACTUAL_SEGMENT"):
-                out_id = get_path_output_node_id(pobj)
-                if out_id:
-                    ph_leaves = sorted(
-                        aid for aid in _collect_leaf_assumptions(out_id)
-                        if str((asmp_map.get(aid) or {}).get("derivation_type") or "").lower() == "placeholder"
-                        or (asmp_map.get(aid) or {}).get("needs_research") is True
+                ph_leaves = sorted(
+                    aid for aid in _collect_leaf_assumptions(out_id)
+                    if str((asmp_map.get(aid) or {}).get("derivation_type") or "").lower() == "placeholder"
+                    or (asmp_map.get(aid) or {}).get("needs_research") is True
+                )
+                if ph_leaves:
+                    add_err(
+                        "ACTUAL_CONTAINS_PLACEHOLDER",
+                        f"paths.{pid}",
+                        f"历史实绩路径 `{pid}`（{ttier}）严禁引用拍脑袋估算假设 {ph_leaves}；历史实绩必须取权威公开数据或用户一手数据，若细分维度查不到官方实绩，请直接省略历史细分盘、仅在预测年展开 SAM/SOM。",
                     )
-                    if ph_leaves:
-                        add_warn(
-                            "ACTUAL_CONTAINS_PLACEHOLDER",
-                            f"paths.{pid}",
-                            f"历史实绩路径 `{pid}`（{ttier}）引用了经验估算假设 {ph_leaves}；历史实绩建议仅采信权威统计/一手数据，避免将猜测拼成「历史实绩」。",
-                        )
+            elif isinstance(p_tyr, int) and horizon_years.get(p_tyr) != "historical":
+                reach_leaves = _collect_leaf_assumptions(out_id)
+                cand_hist_bases = {b for b in path_cagr_bases.get(str(pid), set()) if b in asmp_map}
+                for aid in reach_leaves:
+                    if hist_yr_suffixes and aid.endswith(hist_yr_suffixes):
+                        cand_hist_bases.add(aid)
+                bad_hist_bases = sorted(
+                    aid for aid in cand_hist_bases
+                    if str((asmp_map.get(aid) or {}).get("derivation_type") or "").lower() == "placeholder"
+                    or (asmp_map.get(aid) or {}).get("needs_research") is True
+                )
+                if bad_hist_bases:
+                    add_err(
+                        "HISTORICAL_BASE_PLACEHOLDER",
+                        f"paths.{pid}",
+                        f"预测路径 `{pid}` 的历史起跑基数 {bad_hist_bases} 属于拍脑袋估算（placeholder）；历史起跑底座必须取权威实绩或本地一手数，查不到请补查权威源或退回 S2 更换有权威历史底座的计算路径（细分预测可直接设目标年未来假设），严禁凑数。",
+                    )
 
         # Dual-metric (both volume & value) check: forecast value paths should expose/reuse the volume intermediate node
         for (yr, tier, meas), pids in scope_groups.items():
