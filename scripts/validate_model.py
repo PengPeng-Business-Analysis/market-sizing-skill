@@ -1513,6 +1513,124 @@ def validate_model(model: Any) -> Dict[str, Any]:
                 if amode == "interval":
                     add_err("RED_FLAG_FORBIDS_INTERVAL_AVG", "triangulation.adoption_decision.adoption_mode", "真红灯放行严禁取均值或模糊区间，请明确选择 `single_anchor`（单边采信）或 `dual_caliber`（双口径并列留痕）。")
 
+    # 7b. Multi-year table continuity & historical_series linkage warnings (helps desktop agents catch 2026E step-jumps!)
+    th_list = (model.get("market_scope") or {}).get("time_horizon") if isinstance(model.get("market_scope"), dict) else None
+    if isinstance(paths, dict) and isinstance(asmp_map, dict) and isinstance(th_list, list):
+        h_years = sorted(
+            int(h["year"]) for h in th_list
+            if isinstance(h, dict) and str(h.get("type", "")).lower() == "historical" and isinstance(h.get("year"), int)
+        )
+        f_years = sorted(
+            int(h["year"]) for h in th_list
+            if isinstance(h, dict) and str(h.get("type", "")).lower() == "forecast" and isinstance(h.get("year"), int)
+        )
+        if h_years and f_years and f_years[-1] > h_years[-1]:
+            fcst_yr = f_years[-1]
+            fcst_yr_str = str(fcst_yr)
+            hist_tiers = set()
+            hist_out_ids = set()
+            fcst_brefs = set()
+            cagr_base_vars = set()
+            cagr_rate_vars = set()
+            fcst_used_vars = set()
+            fcst_path_leaves: List[Tuple[str, str, str]] = []  # (pid, tier, aid)
+
+            for pid, pobj in paths.items():
+                if not isinstance(pobj, dict):
+                    continue
+                tyr = pobj.get("target_year")
+                ttier = str(pobj.get("target_tier") or "").upper()
+                pnodes = pobj.get("nodes") or []
+                out_nid = None
+                for n in pnodes:
+                    if isinstance(n, dict) and n.get("is_output"):
+                        out_nid = n.get("id")
+                        break
+                if out_nid is None and pnodes and isinstance(pnodes[-1], dict):
+                    out_nid = pnodes[-1].get("id")
+
+                if tyr in h_years:
+                    hist_tiers.add(ttier)
+                    if out_nid:
+                        hist_out_ids.add(str(out_nid))
+                elif tyr == fcst_yr:
+                    for n in pnodes:
+                        if not isinstance(n, dict):
+                            continue
+                        br = n.get("baseline_ref")
+                        if _is_nonempty_str(br):
+                            fcst_brefs.add(str(br).strip())
+                        expr_s = str(n.get("expr") or "").strip()
+                        if expr_s:
+                            try:
+                                tree = parse_dsl_ast(expr_s)
+                                body = tree.body
+                                if (
+                                    isinstance(body, ast.Call)
+                                    and isinstance(body.func, ast.Name)
+                                    and body.func.id == "cagr_project"
+                                    and len(body.args) == 3
+                                ):
+                                    if isinstance(body.args[0], ast.Name):
+                                        cagr_base_vars.add(body.args[0].id)
+                                    if isinstance(body.args[1], ast.Name):
+                                        cagr_rate_vars.add(body.args[1].id)
+                                for v in extract_dsl_vars(expr_s):
+                                    fcst_used_vars.add(v)
+                                    if v in asmp_map:
+                                        fcst_path_leaves.append((pid, ttier, v))
+                            except Exception:
+                                pass
+
+            for aid, aobj in asmp_map.items():
+                if isinstance(aobj, dict) and _is_nonempty_str(aobj.get("baseline_ref")):
+                    fcst_brefs.add(str(aobj["baseline_ref"]).strip())
+
+            tiers_with_hist = set()
+            if "ACTUAL" in hist_tiers or "TAM" in hist_tiers:
+                tiers_with_hist.add("TAM")
+            if "ACTUAL_SEGMENT" in hist_tiers or "SAM" in hist_tiers:
+                tiers_with_hist.add("SAM")
+
+            warned_share_aids = set()
+            for pid, ttier, aid in fcst_path_leaves:
+                if aid in warned_share_aids or ttier not in tiers_with_hist or aid in cagr_rate_vars:
+                    continue
+                aobj = asmp_map.get(aid) or {}
+                if not isinstance(aobj, dict):
+                    continue
+                if str(aobj.get("derivation_type") or "").lower() == "direct":
+                    continue
+                if _is_nonempty_str(aobj.get("baseline_ref")) or _is_number(aobj.get("baseline_value")):
+                    continue
+                unit_s = str(aobj.get("unit") or "").strip().lower()
+                is_pct = unit_s in ("比例", "%", "pct", "percent", "百分比") or unit_s.endswith(("率", "占比", "份额"))
+                if not is_pct:
+                    continue
+                id_lbl = f"{aid} {aobj.get('label', '')}".lower()
+                if fcst_yr_str not in id_lbl:
+                    continue
+                if any(ex in id_lbl for ex in ("cagr", "增速", "增长率", "scrappage", "报废", "退出率", "折扣", "discount", "税", "tax", "波动")):
+                    continue
+                if any(kw in id_lbl for kw in ("penetration", "share", "choice", "渗透", "占比", "比例", "份额", "选择")):
+                    warned_share_aids.add(aid)
+                    add_warn(
+                        "FORECAST_SHARE_MISSING_BASELINE",
+                        f"assumptions.{aid}",
+                        f"预测期结构率/渗透率假设 `{aid}` 未配置 `baseline_ref` 或 `baseline_value`，展开逐年表时将在首年（{h_years[-1] + 1}E）一步跳至 {fcst_yr}E 终值；建议补充基线年实绩实现平滑过渡。",
+                    )
+
+            hs = model.get("historical_series")
+            if isinstance(hs, dict) and isinstance(hs.get("metrics"), dict):
+                for mid in hs["metrics"].keys():
+                    ms = str(mid)
+                    if ms not in fcst_brefs and ms not in cagr_base_vars and ms not in hist_out_ids and ms not in fcst_used_vars:
+                        add_warn(
+                            "HIST_METRIC_UNLINKED",
+                            f"historical_series.metrics.{ms}",
+                            f"`historical_series.metrics.{ms}` 未被任何预测节点/假设通过 `baseline_ref` 或 `cagr_project` 关联，表 1 对应行的历史列将显示为 `—`；建议在对应预测节点（如销量/规模中间节点）补充 `baseline_ref: \"{ms}\"`。",
+                        )
+
     # 8. Changelog check
     changelog = model.get("changelog")
     if not isinstance(changelog, list) or not changelog:

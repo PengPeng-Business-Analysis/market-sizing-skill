@@ -4295,6 +4295,7 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
       const hasBr = Boolean(br && (br in snap.baseEnv));
       dynamicNode[nid] = isCagr || hasDynDep || hasBr;
     });
+    const pathIsDynamic = Boolean(pOut && dynamicNode[pOut]);
 
     for (let y = histYr + 1; y <= fcstYr; y++) {
       const t = y - histYr;
@@ -4348,7 +4349,9 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
         } else {
           evalEnv[nid] = evalAst(ast, evalEnv);
         }
-        displayEnv[nid] = dynamicNode[nid] ? evalEnv[nid] : null;
+        // Only hide intermediate years when the ENTIRE forecast path is single-anchor static;
+        // if the parent path is dynamic, keep static sub-branches visible so every column vertically closes!
+        displayEnv[nid] = pathIsDynamic ? evalEnv[nid] : null;
       });
 
       yearEnvs[y] = displayEnv;
