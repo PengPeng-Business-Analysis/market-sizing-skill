@@ -547,31 +547,6 @@
   .diff-header-btn.has-diff { border-color: var(--primary-border); color: var(--primary); background: var(--primary-soft); }
   .diff-header-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
 
-  /* Continuous Series SVG Chart */
-  .chart-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-bottom: 10px;
-  }
-  .cagr-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .cagr-pill {
-    font-size: 11.5px;
-    font-weight: 600;
-    padding: 3px 9px;
-    border-radius: 99px;
-    border: 1px solid var(--border);
-    background: var(--bg-canvas);
-    color: var(--ink-2);
-  }
-  .cagr-pill strong { color: var(--primary); }
-  .svg-chart-wrap {
-    width: 100%;
-    overflow-x: auto;
-    padding: 4px 0 2px;
-  }
   .ev-actions-row {
     display: flex;
     align-items: center;
@@ -759,10 +734,9 @@
   }
   .sr-head {
     display: flex;
+    flex-direction: column;
     align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
+    gap: 8px;
     margin-bottom: 11px;
   }
   .sr-title-row {
@@ -3500,7 +3474,6 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
     activeCompIndex: 0,
     treeShowBaseline: false,    // Logic Tree defaults to forecast target tree (Point 7); baseline is opt-in
     pathViewMode: "path_a",     // path_a (主路径) | path_b (校验路径)
-    overviewMeas: Object.keys(CONT_SERIES_META)[0] || "value",
     leftLedgerTab: "assumptions", // assumptions | evidences
     filterLedgerByTier: SCOPE_TIERS.length > 1,
     asmpFilter: "ALL",          // ALL | PLACEHOLDER | SOFT | EDITED
@@ -3514,7 +3487,6 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
     expandedSubNodes: new Set(),
     expandedMatrixRows: new Set(),
     showPeerLedger: false,
-    showOverviewChart: false,
     drilledFromOverview: false,
     edits: {},                  // assumption_id -> numeric value (only edited items)
   };
@@ -3863,84 +3835,6 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
     return out;
   }
 
-  function renderContinuousChartSVG(sdata) {
-    const pts = sdata.points || [];
-    if (!pts.length) return `<div class="empty-hint">暂无连续年份数据</div>`;
-    const W = Math.max(660, pts.length * 76 + 80);
-    const H = 276;
-    const padL = 56, padR = 24, padT = 40, padB = 46;
-    const plotW = W - padL - padR;
-    const plotH = H - padT - padB;
-
-    const maxVal = Math.max(...pts.map((p) => Math.max(p.value || 0, p.upper || 0))) * 1.18 || 1;
-    const yOf = (v) => padT + plotH - (Math.max(0, v) / maxVal) * plotH;
-    const slotW = plotW / pts.length;
-    const barW = Math.min(44, Math.max(24, slotW * 0.56));
-
-    // Horizontal grid lines (4 steps)
-    let grids = "";
-    for (let i = 0; i <= 4; i++) {
-      const gv = (maxVal / 4) * i;
-      const gy = yOf(gv);
-      grids += `<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${W - padR}" y2="${gy.toFixed(1)}" stroke="#e5e7eb" stroke-dasharray="${i === 0 ? "none" : "3,3"}" />`;
-      grids += `<text x="${padL - 8}" y="${(gy + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#64748b" font-family="ui-monospace,monospace">${esc(fmtNum(gv, 0))}</text>`;
-    }
-
-    let bars = "";
-    pts.forEach((p, idx) => {
-      const cx = padL + slotW * idx + slotW / 2;
-      const bx = cx - barW / 2;
-      const by = yOf(p.value);
-      const bh = Math.max(2, padT + plotH - by);
-      const isHistRef = p.point_type === "historical_ref";
-      const isHistAnc = p.point_type === "historical_anchor";
-      const isFcstAnc = p.point_type === "forecast_anchor";
-      const fill = isHistRef ? "#64748b" : (isHistAnc ? "#3730a3" : (isFcstAnc ? "#4f46e5" : "#a5b4fc"));
-      const stroke = isFcstAnc || isHistAnc ? "#312e81" : "none";
-
-      // Range whisker for forecast & anchor points when upper > lower
-      let whisker = "";
-      if (!isHistRef && p.upper > p.lower + 1e-6) {
-        const yHi = yOf(p.upper);
-        const yLo = yOf(p.lower);
-        whisker = `
-          <line x1="${cx.toFixed(1)}" y1="${yHi.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yLo.toFixed(1)}" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="2,2" />
-          <line x1="${(cx - 5).toFixed(1)}" y1="${yHi.toFixed(1)}" x2="${(cx + 5).toFixed(1)}" y2="${yHi.toFixed(1)}" stroke="#64748b" stroke-width="1.5" />
-          <line x1="${(cx - 5).toFixed(1)}" y1="${yLo.toFixed(1)}" x2="${(cx + 5).toFixed(1)}" y2="${yLo.toFixed(1)}" stroke="#64748b" stroke-width="1.5" />
-        `;
-      }
-
-      const topY = (!isHistRef && p.upper > p.value + 1e-6) ? Math.min(by, yOf(p.upper)) : by;
-      const labelY = Math.max(15, topY - 10);
-      bars += `
-        <g>
-          <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="5" fill="${fill}" stroke="${stroke}" stroke-width="${stroke !== "none" ? "1.5" : "0"}">
-            <title>${esc(p.label)}：${fmtNum(p.value)} ${esc(sdata.unit)}${!isHistRef ? `（区间 ${fmtNum(p.lower)} ~ ${fmtNum(p.upper)}）` : ""}</title>
-          </rect>
-          ${whisker}
-          <text x="${cx.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${isHistAnc || isFcstAnc ? "#312e81" : "#334155"}" font-family="ui-monospace,monospace">${esc(fmtNum(p.value, 1))}</text>
-          <text x="${cx.toFixed(1)}" y="${H - 24}" text-anchor="middle" font-size="11" font-weight="${isHistAnc || isFcstAnc ? "700" : "500"}" fill="${isHistAnc || isFcstAnc ? "#1e1b4b" : "#475569"}">${esc(p.label)}</text>
-          <text x="${cx.toFixed(1)}" y="${H - 9}" text-anchor="middle" font-size="9.5" fill="#94a3b8">${isHistRef ? "实绩" : (isHistAnc ? "基线精算" : (isFcstAnc ? "锚点精算" : "推演"))}</text>
-        </g>
-      `;
-    });
-
-    return `
-      <div class="svg-chart-wrap">
-        <svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;height:auto;display:block;margin:0 auto;">
-          ${grids}
-          ${bars}
-        </svg>
-      </div>
-      <div style="display:flex;align-items:center;justify-content:center;gap:16px;flex-wrap:wrap;font-size:11px;color:var(--ink-3);margin-top:4px;">
-        <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#64748b;margin-right:4px;"></span>历史同源实绩</span>
-        <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#3730a3;margin-right:4px;"></span>历史基准精算</span>
-        <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#a5b4fc;margin-right:4px;"></span>预测逐年展开</span>
-        <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#4f46e5;margin-right:4px;"></span>远期锚点精算（虚线棒=合理区间）</span>
-      </div>
-    `;
-  }
-
   function fmtPct(v, digits = 1) {
     if (v === null || v === undefined || !Number.isFinite(v)) return "N/A";
     return (v * 100).toFixed(digits) + "%";
@@ -4180,7 +4074,443 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    showToast(`已导出 model_v${nextVer}.yaml（含 ${edited.length} 项调参修改）`);
+    showToast(`已保存 model_v${nextVer}.yaml（含 ${edited.length} 项调参修改）`);
+  }
+
+  // ==========================================================================
+  // Pure-Offline Native Multi-Sheet Excel (.xlsx / OOXML) Exporter — ZERO CDN
+  // Exports ALL tiers (TAM/SAM/SOM) × (主路径 / 校验路径) into separate sheets,
+  // with every hierarchy row (L0→L3) expanded by default, true Excel indent & outline.
+  // ==========================================================================
+  const _CRC32_TABLE = (() => {
+    const tbl = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      tbl[i] = c >>> 0;
+    }
+    return tbl;
+  })();
+
+  function _crc32Bytes(bytes) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) c = _CRC32_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  function buildZipStoreBytesJS(entries) {
+    const enc = new TextEncoder();
+    const parts = [];
+    const central = [];
+    let offset = 0;
+    entries.forEach((e) => {
+      const nameBytes = enc.encode(e.name);
+      const dataBytes = e.data instanceof Uint8Array ? e.data : enc.encode(String(e.data));
+      const crc = _crc32Bytes(dataBytes);
+      const len = dataBytes.length;
+
+      const lfh = new Uint8Array(30 + nameBytes.length);
+      const lv = new DataView(lfh.buffer);
+      lv.setUint32(0, 0x04034b50, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(6, 0x0800, true); // UTF-8 flag
+      lv.setUint16(8, 0, true);      // STORE (no compression)
+      lv.setUint16(10, 0, true);
+      lv.setUint16(12, 0, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, len, true);
+      lv.setUint32(22, len, true);
+      lv.setUint16(26, nameBytes.length, true);
+      lv.setUint16(28, 0, true);
+      lfh.set(nameBytes, 30);
+      parts.push(lfh, dataBytes);
+
+      const cdh = new Uint8Array(46 + nameBytes.length);
+      const cv = new DataView(cdh.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, 0, true);
+      cv.setUint16(14, 0, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, len, true);
+      cv.setUint32(24, len, true);
+      cv.setUint16(28, nameBytes.length, true);
+      cv.setUint16(30, 0, true);
+      cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true);
+      cv.setUint16(36, 0, true);
+      cv.setUint32(38, 0, true);
+      cv.setUint32(42, offset, true);
+      cdh.set(nameBytes, 46);
+      central.push(cdh);
+
+      offset += lfh.length + dataBytes.length;
+    });
+
+    const cdStart = offset;
+    let cdSize = 0;
+    central.forEach((c) => { parts.push(c); cdSize += c.length; });
+
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, cdSize, true);
+    ev.setUint32(16, cdStart, true);
+    ev.setUint16(20, 0, true);
+    parts.push(eocd);
+
+    let total = 0;
+    parts.forEach((p) => { total += p.length; });
+    const out = new Uint8Array(total);
+    let pos = 0;
+    parts.forEach((p) => { out.set(p, pos); pos += p.length; });
+    return out;
+  }
+
+  function _xmlEsc(s) {
+    return String(s == null ? "" : s)
+      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&apos;");
+  }
+
+  function _xlsxCol(idx) {
+    let n = idx + 1, s = "";
+    while (n > 0) {
+      const m = (n - 1) % 26;
+      s = String.fromCharCode(65 + m) + s;
+      n = Math.floor((n - 1) / 26);
+    }
+    return s;
+  }
+
+  function _sanitizeSheetName(name, usedNames) {
+    let base = String(name || "Sheet").replace(/[:\\/?*\[\]]/g, "_").trim() || "Sheet";
+    if (base.length > 31) base = base.slice(0, 31);
+    let candidate = base, n = 2;
+    while (usedNames.has(candidate)) {
+      const suf = `_${n++}`;
+      candidate = base.slice(0, 31 - suf.length) + suf;
+    }
+    usedNames.add(candidate);
+    return candidate;
+  }
+
+  function buildExcelWorkbookBytesJS(snap) {
+    const edited = getEditedKeys();
+    const sc = MODEL.market_scope || {};
+    const now = new Date();
+    const pad2 = (x) => String(x).padStart(2, "0");
+    const tsStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())} ${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
+
+    const xfs = [];
+    const addXf = (cfg) => { xfs.push(cfg); return xfs.length - 1; };
+    const ST = {
+      DEFAULT: addXf({ numFmtId: 0, fontId: 0, fillId: 0, borderId: 0, h: "left" }),
+      TITLE: addXf({ numFmtId: 0, fontId: 1, fillId: 4, borderId: 0, h: "left" }),
+      SUBTITLE: addXf({ numFmtId: 0, fontId: 2, fillId: 4, borderId: 1, h: "left" }),
+      HDR_L: addXf({ numFmtId: 0, fontId: 3, fillId: 2, borderId: 2, h: "left" }),
+      HDR_C: addXf({ numFmtId: 0, fontId: 3, fillId: 2, borderId: 2, h: "center" }),
+      HDR_R: addXf({ numFmtId: 0, fontId: 3, fillId: 2, borderId: 2, h: "right" }),
+    };
+
+    const rowStyleSpec = {
+      L0: { fontId: 4, fillId: 3, borderId: 2, indent: 0 },
+      YOY: { fontId: 7, fillId: 0, borderId: 1, indent: 1 },
+      L1: { fontId: 5, fillId: 4, borderId: 1, indent: 1 },
+      L2: { fontId: 0, fillId: 0, borderId: 1, indent: 2 },
+      L3: { fontId: 6, fillId: 0, borderId: 1, indent: 3 },
+      FOOT_TOP: { fontId: 8, fillId: 5, borderId: 2, indent: 0 },
+      FOOT_SUB: { fontId: 7, fillId: 5, borderId: 1, indent: 1 },
+    };
+    const RS = {};
+    Object.entries(rowStyleSpec).forEach(([k, sp]) => {
+      RS[k] = {
+        lbl: addXf({ numFmtId: 0, fontId: sp.fontId, fillId: sp.fillId, borderId: sp.borderId, h: "left", indent: sp.indent }),
+        ctr: addXf({ numFmtId: 0, fontId: sp.fontId, fillId: sp.fillId, borderId: sp.borderId, h: "center" }),
+        empty: addXf({ numFmtId: 0, fontId: 2, fillId: sp.fillId, borderId: sp.borderId, h: "center" }),
+        n1: addXf({ numFmtId: 164, fontId: sp.fontId, fillId: sp.fillId, borderId: sp.borderId, h: "right" }),
+        n2: addXf({ numFmtId: 165, fontId: sp.fontId, fillId: sp.fillId, borderId: sp.borderId, h: "right" }),
+        pct: addXf({ numFmtId: 166, fontId: sp.fontId, fillId: sp.fillId, borderId: sp.borderId, h: "right" }),
+        spct: addXf({ numFmtId: 167, fontId: sp.fontId, fillId: sp.fillId, borderId: sp.borderId, h: "right" }),
+      };
+    });
+
+    const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="4">
+    <numFmt numFmtId="164" formatCode="#,##0.0"/>
+    <numFmt numFmtId="165" formatCode="#,##0.00"/>
+    <numFmt numFmtId="166" formatCode="0.0%"/>
+    <numFmt numFmtId="167" formatCode="+0.0%;-0.0%;0.0%"/>
+  </numFmts>
+  <fonts count="9">
+    <font><sz val="10"/><color rgb="FF1E293B"/><name val="Microsoft YaHei"/></font>
+    <font><b/><sz val="12.5"/><color rgb="FF0F2942"/><name val="Microsoft YaHei"/></font>
+    <font><sz val="9.5"/><color rgb="FF64748B"/><name val="Microsoft YaHei"/></font>
+    <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Microsoft YaHei"/></font>
+    <font><b/><sz val="10.5"/><color rgb="FF0F2942"/><name val="Microsoft YaHei"/></font>
+    <font><b/><sz val="10"/><color rgb="FF1E293B"/><name val="Microsoft YaHei"/></font>
+    <font><sz val="9.5"/><color rgb="FF475569"/><name val="Microsoft YaHei"/></font>
+    <font><i/><sz val="9.5"/><color rgb="FF64748B"/><name val="Microsoft YaHei"/></font>
+    <font><b/><sz val="10"/><color rgb="FF334155"/><name val="Microsoft YaHei"/></font>
+  </fonts>
+  <fills count="6">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF1B365D"/><bgColor indexed="64"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFEEF2FF"/><bgColor indexed="64"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF8FAFC"/><bgColor indexed="64"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/><bgColor indexed="64"/></patternFill></fill>
+  </fills>
+  <borders count="3">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border><left/><right/><top/><bottom style="thin"><color rgb="FFE2E8F0"/></bottom><diagonal/></border>
+    <border><left/><right/><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FF94A3B8"/></bottom><diagonal/></border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="${xfs.length}">
+    ${xfs.map((x) => {
+      const al = `<alignment horizontal="${x.h}" vertical="center"${x.indent ? ` indent="${x.indent}"` : ""}/>`;
+      return `<xf numFmtId="${x.numFmtId}" fontId="${x.fontId}" fillId="${x.fillId}" borderId="${x.borderId}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">${al}</xf>`;
+    }).join("\n    ")}
+  </cellXfs>
+  <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`;
+
+    function cellStr(ref, text, s) {
+      return `<c r="${ref}" t="inlineStr" s="${s}"><is><t>${_xmlEsc(text)}</t></is></c>`;
+    }
+    function cellNum(ref, val, s) {
+      return `<c r="${ref}" s="${s}"><v>${Number(val)}</v></c>`;
+    }
+
+    function buildTableSheetXml(sheetTitle, subtitle, cols, rows, footRows, footnote) {
+      const totalCols = 3 + cols.length;
+      const lastCol = _xlsxCol(totalCols - 1);
+      const xmlRows = [];
+      let rIdx = 1;
+
+      xmlRows.push(`<row r="${rIdx}" ht="26" customHeight="1">${cellStr(`A${rIdx}`, sheetTitle, ST.TITLE)}</row>`);
+      rIdx++;
+      xmlRows.push(`<row r="${rIdx}" ht="20" customHeight="1">${cellStr(`A${rIdx}`, subtitle, ST.SUBTITLE)}</row>`);
+      rIdx++;
+      const hdrCells = [
+        cellStr(`A${rIdx}`, "层级", ST.HDR_C),
+        cellStr(`B${rIdx}`, "指标名称", ST.HDR_L),
+        cellStr(`C${rIdx}`, "单位", ST.HDR_C),
+        ...cols.map((c, ci) => cellStr(`${_xlsxCol(3 + ci)}${rIdx}`, c.label, ST.HDR_R)),
+      ];
+      xmlRows.push(`<row r="${rIdx}" ht="23" customHeight="1">${hdrCells.join("")}</row>`);
+      rIdx++;
+
+      rows.forEach((r) => {
+        const isYoy = r.kind === "yoy";
+        const lv = Math.min(3, Math.max(0, Number(r.level || 0)));
+        const rsKey = isYoy ? "YOY" : (lv === 0 ? "L0" : (lv === 1 ? "L1" : (lv === 2 ? "L2" : "L3")));
+        const st = RS[rsKey];
+        const lvTag = isYoy ? "YoY" : `L${lv}`;
+        const outLv = isYoy ? 1 : lv;
+        const isPct = isYoy || isPercentUnit(r.unit);
+        const numStyle = isYoy ? st.spct : (isPct ? st.pct : (r.decimals >= 2 ? st.n2 : st.n1));
+        const unitLabel = isYoy ? "%" : (r.unit === "比例" ? "%" : (r.unit || ""));
+        const rowCells = [
+          cellStr(`A${rIdx}`, lvTag, st.ctr),
+          cellStr(`B${rIdx}`, r.label || r.full_label || "", st.lbl),
+          cellStr(`C${rIdx}`, unitLabel, st.ctr),
+        ];
+        cols.forEach((col, ci) => {
+          const ref = `${_xlsxCol(3 + ci)}${rIdx}`;
+          const v = r.values ? r.values[col.year] : null;
+          if (v !== null && v !== undefined && Number.isFinite(Number(v))) {
+            rowCells.push(cellNum(ref, v, numStyle));
+          } else {
+            rowCells.push(cellStr(ref, "—", st.empty));
+          }
+        });
+        const outlineAttr = outLv > 0 ? ` outlineLevel="${outLv}"` : "";
+        const ht = lv === 0 && !isYoy ? 22 : 19.5;
+        xmlRows.push(`<row r="${rIdx}" ht="${ht}" customHeight="1"${outlineAttr}>${rowCells.join("")}</row>`);
+        rIdx++;
+      });
+
+      (footRows || []).forEach((fr) => {
+        const st = RS[fr.styleKey];
+        const rowCells = [
+          cellStr(`A${rIdx}`, fr.tag, st.ctr),
+          cellStr(`B${rIdx}`, fr.label, st.lbl),
+          cellStr(`C${rIdx}`, fr.unit, st.ctr),
+        ];
+        cols.forEach((col, ci) => {
+          const ref = `${_xlsxCol(3 + ci)}${rIdx}`;
+          const v = fr.values[col.year];
+          if (v !== null && v !== undefined && Number.isFinite(Number(v))) {
+            rowCells.push(cellNum(ref, v, fr.isSignedPct ? st.spct : st.n1));
+          } else {
+            rowCells.push(cellStr(ref, "—", st.empty));
+          }
+        });
+        xmlRows.push(`<row r="${rIdx}" ht="20" customHeight="1">${rowCells.join("")}</row>`);
+        rIdx++;
+      });
+
+      if (footnote) {
+        rIdx++;
+        xmlRows.push(`<row r="${rIdx}" ht="18" customHeight="1">${cellStr(`A${rIdx}`, footnote, ST.SUBTITLE)}</row>`);
+      }
+
+      const colDefs = [
+        `<col min="1" max="1" width="8" customWidth="1"/>`,
+        `<col min="2" max="2" width="40" customWidth="1"/>`,
+        `<col min="3" max="3" width="10" customWidth="1"/>`,
+        `<col min="4" max="${totalCols}" width="13.5" customWidth="1"/>`,
+      ].join("");
+
+      return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetPr><outlinePr summaryBelow="0"/></sheetPr>
+  <sheetViews><sheetView workbookViewId="0"><pane ySplit="3" topLeftCell="A4" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+  <sheetFormatPr defaultRowHeight="19.5" outlineLevelRow="3"/>
+  <cols>${colDefs}</cols>
+  <sheetData>
+    ${xmlRows.join("\n    ")}
+  </sheetData>
+  <mergeCells count="2">
+    <mergeCell ref="A1:${lastCol}1"/>
+    <mergeCell ref="A2:${lastCol}2"/>
+  </mergeCells>
+</worksheet>`;
+    }
+
+    const sheets = [];
+    const usedNames = new Set();
+    const tiersToExport = SCOPE_TIERS.length ? SCOPE_TIERS : ["TAM"];
+    const editNote = edited.length ? `（含 ${edited.length} 项工作台试算调参）` : "（基线定稿版）";
+
+    tiersToExport.forEach((tier) => {
+      const dm = buildLiveDriverMatrixJS(snap, tier);
+      if (!dm || !dm.columns || !dm.columns.length) return;
+      const tierConstraint = (tier === "SAM" && sc.sam_constraints)
+        ? ` ｜ SAM 约束：${sc.sam_constraints}`
+        : ((tier === "SOM" && sc.som_constraints) ? ` ｜ SOM 约束：${sc.som_constraints}` : "");
+
+      const mainSheetName = _sanitizeSheetName(`${tier}主路径`, usedNames);
+      const mainFoot = [];
+      if (dm.verificationTable) {
+        const peerVals = {}, diffVals = {};
+        dm.columns.forEach((col) => {
+          const py = dm.peerByYear && dm.peerByYear[col.year];
+          if (py) {
+            peerVals[col.year] = py.peer_value;
+            diffVals[col.year] = (py.signed_diff >= 0 ? 1 : -1) * Math.abs(py.divergence);
+          }
+        });
+        mainFoot.push({ styleKey: "FOOT_TOP", tag: "对照", label: "校验路径对照", unit: dm.unit, values: peerVals, isSignedPct: false });
+        mainFoot.push({ styleKey: "FOOT_SUB", tag: "偏差", label: "与主路径偏差", unit: "%", values: diffVals, isSignedPct: true });
+      }
+      const mainSub = `方法：${dm.primary_forecast_path_subtitle}${tierConstraint} ｜ 版本：v${MODEL.version || 1}${editNote} ｜ 导出时间：${tsStr}`;
+      const mainNote = dm.historical_source_note && dm.columns.some((c) => c.col_type.startsWith("historical"))
+        ? `注：历史实绩口径——${dm.historical_source_note}`
+        : "注：全部层级（L0→L3）默认展开，每列纵向按声明式公式严格闭合。";
+      sheets.push({
+        name: mainSheetName,
+        xml: buildTableSheetXml(`${MODEL.title || MODEL.project_id} — ${tier} 主路径`, mainSub, dm.columns, dm.rows, mainFoot, mainNote),
+      });
+
+      const vt = dm.verificationTable;
+      if (vt && vt.columns && vt.columns.length) {
+        const verSheetName = _sanitizeSheetName(`${tier}校验路径`, usedNames);
+        const mainCmpVals = {}, verDiffVals = {};
+        vt.columns.forEach((col) => {
+          const py = dm.peerByYear && dm.peerByYear[col.year];
+          if (py) {
+            mainCmpVals[col.year] = py.main_value;
+            verDiffVals[col.year] = (py.signed_diff >= 0 ? 1 : -1) * Math.abs(py.divergence);
+          }
+        });
+        const verFoot = [
+          { styleKey: "FOOT_TOP", tag: "对照", label: "主路径对照", unit: vt.unit, values: mainCmpVals, isSignedPct: false },
+          { styleKey: "FOOT_SUB", tag: "偏差", label: "相对主路径偏差", unit: "%", values: verDiffVals, isSignedPct: true },
+        ];
+        const verSub = `方法：${vt.path_subtitle}${tierConstraint} ｜ 预测期独立精算 ｜ 版本：v${MODEL.version || 1}${editNote} ｜ 导出时间：${tsStr}`;
+        sheets.push({
+          name: verSheetName,
+          xml: buildTableSheetXml(`${MODEL.title || MODEL.project_id} — ${tier} 校验路径`, verSub, vt.columns, vt.rows, verFoot, "注：校验路径与主路径完全独立，全部层级（L0→L3）默认展开。"),
+        });
+      }
+    });
+
+    if (!sheets.length) throw new Error("无可导出的测算表格");
+
+    const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+  ${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("\n  ")}
+</Types>`;
+
+    const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+
+    const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    ${sheets.map((s, i) => `<sheet name="${_xmlEsc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("\n    ")}
+  </sheets>
+</workbook>`;
+
+    const wbRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  ${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("\n  ")}
+  <Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+    const entries = [
+      { name: "[Content_Types].xml", data: contentTypesXml },
+      { name: "_rels/.rels", data: rootRelsXml },
+      { name: "xl/workbook.xml", data: workbookXml },
+      { name: "xl/_rels/workbook.xml.rels", data: wbRelsXml },
+      { name: "xl/styles.xml", data: stylesXml },
+      ...sheets.map((s, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data: s.xml })),
+    ];
+    return { bytes: buildZipStoreBytesJS(entries), sheetNames: sheets.map((s) => s.name) };
+  }
+
+  function exportAllTablesExcel() {
+    try {
+      const snap = computeLiveSnapshot();
+      const { bytes, sheetNames } = buildExcelWorkbookBytesJS(snap);
+      const edited = getEditedKeys();
+      const ver = MODEL.version || 1;
+      const suffix = edited.length ? "_试算版" : "";
+      const filename = `${MODEL.project_id || "market_sizing"}_v${ver}${suffix}_测算明细.xlsx`;
+      const blob = new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast(`已导出 ${filename}（共 ${sheetNames.length} 个 Sheet：${sheetNames.join(" / ")}）`);
+    } catch (err) {
+      showToast("导出 Excel 失败：" + (err && err.message ? err.message : String(err)));
+    }
   }
 
   // ==========================================================================
@@ -5116,10 +5446,11 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
       </div>
       <div class="topbar-actions">
         ${standaloneTopBtns}
-        <button class="btn ${edited.length ? "btn-primary" : ""}" id="copyCmdTopBtn">
-          ${edited.length ? `📋 复制变更指令 (已改 ${edited.length} 项)` : "📋 复制变更指令"}
+        <button class="btn ${edited.length ? "btn-primary" : ""}" id="copyCmdTopBtn" title="复制你在网页里调好的参数变更，粘回对话框发给 AI 即可生成下一版报告和看板">
+          ${edited.length ? `📋 复制变更给AI (已改 ${edited.length} 项)` : "📋 复制变更给AI"}
         </button>
-        <button class="btn" id="exportYamlBtn">${IS_STANDALONE ? "⬇ 导出 JSON" : "⬇ 导出 YAML"}</button>
+        <button class="btn" id="exportExcelBtn" title="一键导出全部层级（TAM/SAM/SOM）主路径与校验路径明细表，分 Sheet 默认全展开且保留层级">📊 导出 Excel</button>
+        <button class="btn" id="exportYamlBtn" title="下载当前整份测算模型数据文件用于本地留底、分享或换工具继续分析">⬇ 保存测算数据</button>
       </div>
     `;
     document.getElementById("topBar").querySelectorAll("#scopeTierSwitcher .tier-switch-btn").forEach((b) => {
@@ -5165,7 +5496,8 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
     if (prJsonBtn && standalonePromptsTop && standalonePromptsTop.activeJson) {
       prJsonBtn.onclick = () => copyText(standalonePromptsTop.activeJson, "已复制②导出 JSON 口令！");
     }
-    document.getElementById("copyCmdTopBtn").onclick = () => copyText(buildWritebackCommand(), IS_STANDALONE ? "已复制变更指令！粘贴发回 DeepSeek / 豆包即可获取新版 JSON" : "已复制 REVISE 回写指令，可直接粘贴回对话执行！");
+    document.getElementById("copyCmdTopBtn").onclick = () => copyText(buildWritebackCommand(), IS_STANDALONE ? "已复制变更内容！粘贴发回 DeepSeek / 豆包即可获取新版 JSON" : "已复制变更给 AI，直接粘贴回对话框即可生成下一版！");
+    document.getElementById("exportExcelBtn").onclick = exportAllTablesExcel;
     document.getElementById("exportYamlBtn").onclick = IS_STANDALONE ? exportUpdatedJson : exportUpdatedYaml;
 
     // Parity Check Alert
@@ -5641,27 +5973,6 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
       `;
     }
 
-    // Collapsible SVG Trend Chart inside Table 1
-    const measKeys = Object.keys(liveSeries);
-    if (measKeys.length && !liveSeries[state.overviewMeas]) state.overviewMeas = measKeys[0];
-    const activeSeries = liveSeries[state.overviewMeas];
-    const chartSectionHtml = state.showOverviewChart && activeSeries ? `
-      <div style="margin-bottom:12px;padding:12px 14px;background:var(--bg-canvas);border:1px solid var(--border);border-radius:var(--radius-md);">
-        <div class="chart-header">
-          <div class="cagr-pills">
-            ${activeSeries.historical_cagr != null ? `<span class="cagr-pill">历史 CAGR（${esc(activeSeries.historical_cagr_span)}）：<strong>${fmtPct(activeSeries.historical_cagr)}</strong></span>` : ""}
-            ${activeSeries.forecast_cagr != null ? `<span class="cagr-pill">未来预测 CAGR（${esc(activeSeries.forecast_cagr_span)}）：<strong>${fmtPct(activeSeries.forecast_cagr)}</strong></span>` : ""}
-          </div>
-          ${measKeys.length > 1 ? `
-            <div class="seg-group" id="ovMeasSeg">
-              ${measKeys.map((mk) => `<button class="seg-btn ${mk === state.overviewMeas ? "active" : ""}" data-om="${esc(mk)}">${esc(liveSeries[mk].measurement_label)} (${esc(liveSeries[mk].unit)})</button>`).join("")}
-            </div>
-          ` : ""}
-        </div>
-        ${renderContinuousChartSVG(activeSeries)}
-      </div>
-    ` : "";
-
     const hasHistCols = cols.some((c) => c.col_type === "historical_ref" || c.col_type === "historical_anchor");
     const tierConstraintNote = (state.activeScopeTier === "SAM" && sc.sam_constraints)
       ? ` ｜ SAM 约束：${sc.sam_constraints}`
@@ -5679,12 +5990,8 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
               </div>
               <div class="sr-sub">${esc(dm.primary_forecast_path_subtitle)}${esc(tierConstraintNote)} ｜ 点击公式行查公式与子项，点击底层参数行在表上方调参</div>
             </div>
-            <div class="sr-actions">
-              ${hasMainL3 ? `<button class="btn btn-sm" id="toggleMainL3Btn">${allMainL3Open ? "收起底层细项" : "展开全部细项"}</button>` : ""}
-              ${hasHistCols ? `<button class="btn btn-sm" id="toggleOvChartBtn">${state.showOverviewChart ? "📉 收起趋势图" : "📊 趋势图"}</button>` : ""}
-            </div>
+            ${hasMainL3 ? `<div class="sr-actions"><button class="btn btn-sm" id="toggleMainL3Btn">${allMainL3Open ? "收起底层细项" : "展开全部细项"}</button></div>` : ""}
           </div>
-          ${hasHistCols ? chartSectionHtml : ""}
           <div class="matrix-wrap">
             <table class="sr-table" style="min-width:${mainColMinW}px;">
               <colgroup>
@@ -5760,10 +6067,11 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
                 </div>
                 <div class="sr-sub">${esc(vt.path_subtitle)} ｜ 与主路径完全独立，点击公式行查公式、点击底层参数行在表上方调参</div>
               </div>
+              ${(hasVerL3 || baseAuditBtnHtml) ? `
               <div class="sr-actions">
                 ${hasVerL3 ? `<button class="btn btn-sm" id="toggleVerL3Btn">${allVerL3Open ? "收起底层细项" : "展开全部细项"}</button>` : ""}
                 ${baseAuditBtnHtml}
-              </div>
+              </div>` : ""}
             </div>
             <div class="matrix-wrap">
               <table class="sr-table" style="min-width:680px;">
@@ -5856,8 +6164,6 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
       });
     });
 
-    const tChartBtn = document.getElementById("toggleOvChartBtn");
-    if (tChartBtn) tChartBtn.onclick = () => { state.showOverviewChart = !state.showOverviewChart; renderAll(); };
     const tMainL3Btn = document.getElementById("toggleMainL3Btn");
     if (tMainL3Btn) {
       tMainL3Btn.onclick = () => {
@@ -5898,11 +6204,6 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
         state.selectedItem = { type: "node", id: getPathOutputId(pid) };
         renderAll();
       };
-    }
-    if (mainHost) {
-      mainHost.querySelectorAll("#ovMeasSeg .seg-btn").forEach((b) => {
-        b.onclick = () => { state.overviewMeas = b.dataset.om; renderAll(); };
-      });
     }
   }
 
@@ -6547,7 +6848,7 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
             <div class="card-title">版本变更 Diff</div>
             <div class="empty-hint">
               当前为 <strong>v${esc(MODEL.version)}</strong>（暂无历史对比快照）。<br/><br/>
-              后续您可在左侧/中央调整参数后点击右上角 <strong>「复制变更指令」</strong> 发回对话触发 <code>REVISE</code> 模式，系统将自动保存 <code>versions/v${Number(MODEL.version || 1) + 1}.yaml</code> 并在本页展示完整的 4 维变更 Diff（口径 / 参数 / 证据公式 / 结果影响归因）。
+              后续您可在左侧/中央调整参数后点击右上角 <strong>「复制变更给AI」</strong> 发回对话触发 <code>REVISE</code> 模式，系统将自动保存 <code>versions/v${Number(MODEL.version || 1) + 1}.yaml</code> 并在本页展示完整的 4 维变更 Diff（口径 / 参数 / 证据公式 / 结果影响归因）。
             </div>
           </div>
         </div>
