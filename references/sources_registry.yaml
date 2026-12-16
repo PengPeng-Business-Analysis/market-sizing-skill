@@ -1,0 +1,1368 @@
+# ==============================================================================
+# 市场规模测算 Skill — 可插拔数据源注册表（包 B 增强版：国内全量有效源库）
+# 定位：服务于 S3「数据寻源与计算」两级靶向路由（7 大指标类型 × 行业标签）
+# 架构：双段式设计（顶部轻量 routing_index + 底部全量 sources 明细），
+#       单次测算仅激活命中的 4~8 个相关源，避免全量塞入上下文消耗 Token。
+# ==============================================================================
+
+registry_version: "1.0"
+active_profile: "full_cn_pro"
+updated_at: "2026-12-10"
+description: >-
+  国内市场规模测算全量有效数据源库（69 条国内可直取 A/B 有效源 + 2 条国际类比折算参考源）。
+  本注册表 0 废源：仅收录公开可检索取数的 A 级（首选核心）与 B 级（次选补充）源；
+  所有需登录/付费/强反爬站点均不录入本表，按全局 BYOD 与防绕过红线处理。
+
+# ------------------------------------------------------------------------------
+# 全局取数红线与本地加速策略
+# ------------------------------------------------------------------------------
+global_policies:
+  byod_priority: >-
+    项目 inputs/ 目录下的用户本地投喂文件（PDF 年报/招股书/付费研报/内部调研 Excel/CSV）
+    永远排在最高顺位（source_tier: BYOD），优先级高于本表一切公开源。
+  anti_bypass_and_restricted_sites: >-
+    联网检索若遇到任何登录墙、付费墙或验证码（如 Wind/Choice/iFinD、萝卜投研、慧博、
+    同花顺问财、天眼查/企查查、小红书、IT桔子等），严禁绕过或破解，自动跳过改查同轨
+    A/B 源，并提示用户：“若您本地已有导出数据或付费 PDF，放入 inputs/ 目录即可优先直读。”
+  anti_hearsay_rule: >-
+    无出处的自媒体二手转述、未点进一手原文核验的 AI 搜索摘要严禁直接入账，仅可作为顺藤摸瓜
+    找原始官方/年报/协会出处的索引线索。
+  optional_local_accelerators:
+    - name: "AKShare / AKTools MCP（可选本地确定性加速）"
+      package: "akshare"
+      trigger_condition: "仅当用户本地 Python 环境已安装 akshare 或已接入 aktools MCP 时启用；未安装时零报错自动使用下方 Web 检索模板"
+      applicable_metrics:
+        - "国家统计局宏观序列（GDP/CPI/社零/人口等）"
+        - "A股/港股/美股上市公司财务报表与主营业务构成（东财/巨潮底层）"
+        - "乘联会月度汽车产销、艺恩电影票房、大宗商品现货价格"
+      audit_note: "通过接口拉取的数据仍须记录原始披露机构（如国家统计局/乘联会/巨潮年报）与统计年份，不得仅写 AKShare 作为最终权威来源"
+
+# ------------------------------------------------------------------------------
+# 第一段：顶部动态路由速查索引（S3 先查本索引，再按需加载对应 source 明细）
+# ------------------------------------------------------------------------------
+routing_index:
+  # 按 7 大标准 metric_type 定通用主航道（组内严格 A 级在前、B 级垫后）
+  by_metric_type:
+    macro_base:
+      description: "总人口、家庭户数、GDP、人均可支配收入、社零、城镇化率、省级宏观底座"
+      default_sources:
+        - cn_nbs
+        - cn_nbs_provincial
+        - cn_pbc
+        - cn_mof
+        - cn_mofcom
+        - cn_eastmoney_macro
+    industry_total:
+      description: "行业大盘规模、细分占比、国内产量、进出口量、保有量"
+      default_sources:
+        - cn_customs
+        - cn_ipo_industry_overview
+        - cn_eastmoney_report
+        - cn_miit
+        - cn_mofcom
+        - cn_fxbaogao
+        - cn_iresearch
+        - cn_iimedia
+    company_financials:
+      description: "龙头境内分部营收、产品销量、出厂均价、毛利率、付费用户数"
+      default_sources:
+        - cn_cninfo
+        - cn_hkexnews
+        - us_sec_edgar_cn
+        - cn_eastmoney_report
+        - cn_fin_summary_agg
+    market_share_crn:
+      description: "CR3/CR5、龙头市占率、细分品类/价位段竞争格局"
+      default_sources:
+        - cn_ipo_industry_overview
+        - cn_eastmoney_report
+        - cn_fxbaogao
+        - cn_iresearch
+    channel_retail_monitor:
+      description: "终端零售均价、全国门店数、单店日销、MAU/流水榜、全渠道推总"
+      default_sources:
+        - cn_eastmoney_report
+        - cn_ipo_industry_overview
+        - cn_fxbaogao
+        - cn_36kr_research
+        - cn_iresearch
+    value_chain_coeff:
+      description: "渠道加价倍数、平台 Take Rate、分成率、复购频次、替换周期"
+      default_sources:
+        - cn_ipo_industry_overview
+        - cn_cninfo
+        - cn_hkexnews
+        - us_sec_edgar_cn
+        - cn_eastmoney_report
+    policy_forecast_ref:
+      description: "中长期产业规划目标、长期渗透率上限、政策驱动参考"
+      default_sources:
+        - cn_ndrc
+        - cn_miit
+        - cn_mofcom
+        - cn_eastmoney_report
+
+  # 按行业标签精筛垂直王牌源（命中时排在通用主航道最前面直达）
+  by_industry:
+    automotive_nev:
+      - cn_cpca
+      - cn_caam
+      - cn_yiche_pcauto
+      - cn_gasgoo
+      - cn_miit
+      - cn_mps
+      - cn_customs
+    gaming:
+      - cn_gpc_gaming
+      - cn_qimai
+      - cn_hkexnews
+      - us_sec_edgar_cn
+      - cn_cnnic
+    movie_entertainment:
+      - cn_maoyan
+      - cn_endata
+      - cn_capa
+    tourism_hotel:
+      - cn_cta_tourism
+      - cn_mot
+      - cn_caac
+      - cn_nra
+      - us_sec_edgar_cn
+    fnb_restaurant:
+      - cn_canyandata
+      - cn_ccas
+      - cn_ccfa
+      - cn_mofcom
+      - cn_hkexnews
+    consumer_retail:
+      - cn_ccfa
+      - cn_mofcom
+      - cn_nbs
+      - cn_ipo_industry_overview
+      - cn_36kr_research
+    alcohol_beverage:
+      - cn_cada_alcohol
+      - cn_cninfo
+      - cn_mofcom
+    beauty_cosmetics:
+      - cn_caffci
+      - cn_nbs
+      - cn_customs
+      - cn_cninfo
+      - cn_hkexnews
+    apparel_textile:
+      - cn_cntac
+      - cn_customs
+      - cn_mofcom
+      - cn_hkexnews
+    pet_food:
+      - cn_cfia_feed
+      - cn_moa
+      - cn_customs
+      - cn_cninfo
+      - cn_ipo_industry_overview
+    home_appliance:
+      - cn_avc
+      - cn_cheaa
+      - cn_miit
+      - cn_customs
+      - cn_cninfo
+    mobile_internet_app:
+      - cn_qimai
+      - cn_cnnic
+      - cn_caict
+      - cn_miit
+      - cn_iresearch
+    ict_ai_robotics:
+      - cn_caict
+      - cn_cie_robotics
+      - cn_miit
+      - cn_cnnic
+    semiconductor_storage:
+      - cn_csia_semi
+      - cn_cfm
+      - cn_miit
+      - cn_customs
+    energy_power_pv:
+      - cn_cec_power
+      - cn_cpia_pv
+      - cn_ndrc
+      - cn_miit
+      - cn_customs
+    metals_steel_materials:
+      - cn_cisa_steel
+      - cn_smm
+      - cn_mnr
+      - cn_customs
+      - cn_miit
+    healthcare_pharma:
+      - cn_nhc
+      - cn_nhsa
+      - cn_camdi_med
+      - cn_cninfo
+      - cn_hkexnews
+    logistics_transport:
+      - cn_cflp_logistics
+      - cn_mot
+      - cn_spb
+      - cn_caac
+      - cn_nra
+    finance_capital:
+      - cn_pbc
+      - cn_nfra
+      - cn_csrc
+      - cn_amac
+      - cn_chinabond
+      - cn_chinamoney
+      - cn_safe
+    real_estate_edu_agri:
+      - cn_mohurd
+      - cn_moe
+      - cn_moa
+      - cn_mohrss
+      - cn_sport
+      - cn_mnr
+
+# ------------------------------------------------------------------------------
+# 第二段：全量有效数据源明细（69 条 = A 级 63 条 + B 级 6 条）
+# 字段约定：domain 仅写官方根域名（留空表示多域名集合源），严禁写死易失效深层路径。
+# ------------------------------------------------------------------------------
+sources:
+
+  # ============================================================================
+  # [A1] 宏观综合与基础分类标准（7 条 · 全部 A 级）
+  # ============================================================================
+  - id: "cn_nbs"
+    name: "国家统计局（国家数据发布库 / 《中国统计年鉴》）"
+    group: "macro_general"
+    layer: "macro"
+    metric_types: ["macro_base", "industry_total"]
+    region: "CN"
+    industries: ["ALL"]
+    domain: "stats.gov.cn"
+    source_tier: "A"
+    key_metrics: ["总人口与城乡人口", "家庭户数", "GDP", "人均可支配收入与消费支出", "社会消费品零售总额", "规模以上工业产品产量"]
+    query_templates:
+      - "site:stats.gov.cn {year} 国民经济和社会发展统计公报 {metric}"
+      - "site:stats.gov.cn 中国统计年鉴 {year} {metric}"
+    caliber_pitfalls: "注意区分全国居民与城镇居民、常住人口与户籍人口、限额以上社零与全口径社零；年度公报初值可能在下年统计年鉴中修订"
+    enabled: true
+
+  - id: "cn_nbs_provincial"
+    name: "省级统计局 / 省级统计年鉴 & 省市公共数据开放平台"
+    group: "macro_general"
+    layer: "macro"
+    metric_types: ["macro_base", "industry_total"]
+    region: "CN"
+    industries: ["ALL"]
+    domain: ""
+    source_tier: "A"
+    key_metrics: ["省级常住人口与家庭户数", "省级GDP与社零", "省级人均可支配收入", "省市公共开放数据集"]
+    query_templates:
+      - "{province}统计局 {year}年国民经济和社会发展统计公报 {metric} site:gov.cn"
+      - "{province}统计年鉴 {year} {metric}"
+      - "{province}公共数据开放平台 {metric} site:gov.cn"
+    caliber_pitfalls: "省级 GDP/社零加总常与全国数存在统计口径微差，严禁把 31 省直接加总替代全国数；细分行业缺省级实绩时应走代理推算子公式"
+    enabled: true
+
+  - id: "cn_ndrc"
+    name: "国家发展和改革委员会（国家发改委）"
+    group: "macro_general"
+    layer: "macro"
+    metric_types: ["policy_forecast_ref", "macro_base"]
+    region: "CN"
+    industries: ["ALL"]
+    domain: "ndrc.gov.cn"
+    source_tier: "A"
+    key_metrics: ["五年规划产业目标", "重点行业产能与能耗政策", "宏观经济运行数据概览", "价格监测"]
+    query_templates:
+      - "site:ndrc.gov.cn {industry} 规划 目标 {year}"
+      - "site:ndrc.gov.cn {metric} {year}"
+    caliber_pitfalls: "规划文件中的目标值属于政策引导预期而非实际达成数，做预测年建模时须配合渗透率/产能约束做区间校验"
+    enabled: true
+
+  - id: "cn_pbc"
+    name: "中国人民银行"
+    group: "macro_general"
+    layer: "macro"
+    metric_types: ["macro_base", "industry_total"]
+    region: "CN"
+    industries: ["ALL", "finance_capital"]
+    domain: "pbc.gov.cn"
+    source_tier: "A"
+    key_metrics: ["社会融资规模", "M2与信贷余额", "LPR利率", "支付体系运行总体情况（移动支付/银行卡）"]
+    query_templates:
+      - "site:pbc.gov.cn {year} 支付体系运行总体情况"
+      - "site:pbc.gov.cn {year} 社会融资规模 统计数据报告"
+    caliber_pitfalls: "区分社融存量与增量口径；支付体系报告中的非银行支付机构交易笔数/金额含转账与消费混合口径"
+    enabled: true
+
+  - id: "cn_mof"
+    name: "财政部"
+    group: "macro_general"
+    layer: "macro"
+    metric_types: ["macro_base", "policy_forecast_ref"]
+    region: "CN"
+    industries: ["ALL", "finance_capital"]
+    domain: "mof.gov.cn"
+    source_tier: "A"
+    key_metrics: ["全国财政收支", "全国政府采购规模", "彩票销售情况", "重点领域财政补贴预算"]
+    query_templates:
+      - "site:mof.gov.cn {year} 财政收支情况 {metric}"
+      - "site:mof.gov.cn {year} 全国政府采购规模"
+    caliber_pitfalls: "区分一般公共预算支出与政府性基金预算支出；ToG 市场测算须剥离非采购类人员经费"
+    enabled: true
+
+  - id: "cn_safe"
+    name: "国家外汇管理局"
+    group: "macro_general"
+    layer: "macro"
+    metric_types: ["macro_base", "industry_total"]
+    region: "CN"
+    industries: ["finance_capital", "tourism_hotel"]
+    domain: "safe.gov.cn"
+    source_tier: "A"
+    key_metrics: ["国际收支平衡表", "服务贸易进出口（含旅行/跨境数字服务）", "外汇储备"]
+    query_templates:
+      - "site:safe.gov.cn {year} 中国国际收支报告 {metric}"
+    caliber_pitfalls: "国际收支口径以居民与非居民交易为准，服务贸易统计与海关货物贸易统计口径不同，不可混加"
+    enabled: true
+
+  - id: "cn_samr_std"
+    name: "国家标准全文公开系统 / 国民经济行业分类（GB/T 4754）"
+    group: "macro_general"
+    layer: "macro"
+    metric_types: ["policy_forecast_ref"]
+    region: "CN"
+    industries: ["ALL"]
+    domain: "openstd.samr.gov.cn"
+    source_tier: "A"
+    key_metrics: ["国家标准产品术语定义", "品类分级边界", "国民经济行业分类代码"]
+    query_templates:
+      - "site:openstd.samr.gov.cn {industry} 术语 分类 GB/T"
+      - "国民经济行业分类 GB/T 4754 {industry}"
+    caliber_pitfalls: "主要用于 S1 品类边界法定定标，本身不产出市场规模数字；注意核对标准现行有效版本（是否已被新版替代）"
+    enabled: true
+
+  # ============================================================================
+  # [A2] 国务院垂直部委（18 条，原高频/细分部委合并统一管理 · 全部 A 级）
+  # ============================================================================
+  - id: "cn_customs"
+    name: "海关总署"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total"]
+    region: "CN"
+    industries: ["ALL", "automotive_nev", "pet_food", "beauty_cosmetics", "apparel_textile", "home_appliance", "semiconductor_storage", "energy_power_pv", "metals_steel_materials"]
+    domain: "customs.gov.cn"
+    source_tier: "A"
+    key_metrics: ["分商品HS编码进出口量与金额", "跨境电商进出口总额", "贸易顺差/逆差"]
+    query_templates:
+      - "site:customs.gov.cn {year}年 {metric} 出口 进口"
+      - "海关总署 {year} {metric} 出口量 进口量 HS编码"
+    caliber_pitfalls: "海关金额多以美元或人民币 FOB（出口离岸价）/ CIF（进口到岸价）计价，用于“本地供给−出口+进口”守恒时须换算至同一币种与出厂/含税环节"
+    enabled: true
+
+  - id: "cn_miit"
+    name: "工业和信息化部（工信部）"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total", "policy_forecast_ref"]
+    region: "CN"
+    industries: ["automotive_nev", "ict_ai_robotics", "mobile_internet_app", "semiconductor_storage", "home_appliance", "energy_power_pv", "metals_steel_materials"]
+    domain: "miit.gov.cn"
+    source_tier: "A"
+    key_metrics: ["软件和信息技术服务业收入", "通信业统计公报", "电子信息制造业营收", "锂电/光伏/新能源汽车产业运行情况"]
+    query_templates:
+      - "site:miit.gov.cn {year}年 {industry} 经济运行情况"
+      - "site:miit.gov.cn {year} 统计公报 {metric}"
+    caliber_pitfalls: "工信部工业运行数据通常按“规模以上企业”口径统计，不包含年主营收入 2000 万元以下的小微企业；软件业收入含大量嵌入式系统软件"
+    enabled: true
+
+  - id: "cn_mofcom"
+    name: "商务部（商务部数据中心）"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total", "macro_base", "policy_forecast_ref"]
+    region: "CN"
+    industries: ["consumer_retail", "fnb_restaurant", "alcohol_beverage", "apparel_textile"]
+    domain: "mofcom.gov.cn"
+    source_tier: "A"
+    key_metrics: ["全国网上零售额与实物商品网上零售额", "餐饮收入与消费品流通数据", "中国电子商务报告", "服务贸易规模"]
+    query_templates:
+      - "site:mofcom.gov.cn {year} 中国电子商务报告 {metric}"
+      - "site:mofcom.gov.cn {year} 网络零售额 {metric}"
+    caliber_pitfalls: "注意区分“网上零售额”（含虚拟服务/外卖/酒旅）与“实物商品网上零售额”；部分流通指标仅为重点监测零售企业样本"
+    enabled: true
+
+  - id: "cn_nhc"
+    name: "国家卫生健康委员会（国家卫健委）"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total", "macro_base"]
+    region: "CN"
+    industries: ["healthcare_pharma"]
+    domain: "nhc.gov.cn"
+    source_tier: "A"
+    key_metrics: ["全国卫生总费用", "医疗卫生机构数与床位数", "全国总诊疗人次与出院人数", "人均卫生费用"]
+    query_templates:
+      - "site:nhc.gov.cn {year} 我国卫生健康事业发展统计公报"
+      - "site:nhc.gov.cn 中国卫生健康统计年鉴 {year} {metric}"
+    caliber_pitfalls: "卫生总费用包含政府/社会/个人三部分且涵盖公共卫生支出，不等于商业医药或医疗服务市场规模；统计公报常滞后约 6~10 个月"
+    enabled: true
+
+  - id: "cn_nhsa"
+    name: "国家医疗保障局（国家医保局）"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total", "policy_forecast_ref"]
+    region: "CN"
+    industries: ["healthcare_pharma"]
+    domain: "nhsa.gov.cn"
+    source_tier: "A"
+    key_metrics: ["基本医保参保人数", "医保基金总收入与总支出", "职工/居民次均住院费用", "集采降价与医保目录覆盖"]
+    query_templates:
+      - "site:nhsa.gov.cn {year} 全国医疗保障事业发展统计公报"
+    caliber_pitfalls: "医保基金支出仅为统筹与个人账户报销口径，不含患者自费部分、商保赔付及院外零售自购药"
+    enabled: true
+
+  - id: "cn_mot"
+    name: "交通运输部"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total"]
+    region: "CN"
+    industries: ["logistics_transport", "tourism_hotel"]
+    domain: "mot.gov.cn"
+    source_tier: "A"
+    key_metrics: ["全社会客运量与货运量", "网约车合规订单量与驾驶员证", "城市轨道交通客运量", "港口货物吞吐量"]
+    query_templates:
+      - "site:mot.gov.cn {year} 交通运输行业发展统计公报"
+      - "site:mot.gov.cn {year} 网约车 订单量"
+    caliber_pitfalls: "网约车监管交互平台月报统计的是“合规接单总单量”，不含顺风车与传统巡游出租车；注意区分营业性客运量与跨区域人员流动量"
+    enabled: true
+
+  - id: "cn_caac"
+    name: "中国民用航空局（民航局）"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total"]
+    region: "CN"
+    industries: ["logistics_transport", "tourism_hotel"]
+    domain: "caac.gov.cn"
+    source_tier: "A"
+    key_metrics: ["民航旅客运输量", "货邮运输量", "机场吞吐量", "民航机队规模与通用航空飞行小时"]
+    query_templates:
+      - "site:caac.gov.cn {year} 民航行业发展统计公报"
+    caliber_pitfalls: "区分“旅客运输量”（航司承运口径）与“机场旅客吞吐量”（一进一出按 2 人次计，约为运输量 2 倍）"
+    enabled: true
+
+  - id: "cn_nra"
+    name: "国家铁路局"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total"]
+    region: "CN"
+    industries: ["logistics_transport", "tourism_hotel"]
+    domain: "nra.gov.cn"
+    source_tier: "A"
+    key_metrics: ["全国铁路旅客发送量", "高铁营业里程", "铁路货运总发送量", "铁路固定资产投资"]
+    query_templates:
+      - "site:nra.gov.cn {year} 铁道统计公报"
+    caliber_pitfalls: "旅客发送量按售票进站次数计，区别于客运周转量（人公里）；统计公报一般于次年春季发布"
+    enabled: true
+
+  - id: "cn_spb"
+    name: "国家邮政局"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total", "channel_retail_monitor"]
+    region: "CN"
+    industries: ["logistics_transport", "consumer_retail"]
+    domain: "spb.gov.cn"
+    source_tier: "A"
+    key_metrics: ["全国快递业务量与业务收入", "快递单票均价", "同城/异地/国际快递结构", "快递服务品牌集中度指数 CR8"]
+    query_templates:
+      - "site:spb.gov.cn {year} 邮政行业发展统计公报"
+      - "site:spb.gov.cn {year} 邮政行业运行情况 快递业务量"
+    caliber_pitfalls: "2024 年起国家邮政局调整了部分快递企业纳入统计门槛与同城即时配送边界，跨年算同比增速须留意官方公布的可比口径增速"
+    enabled: true
+
+  - id: "cn_mps"
+    name: "公安部"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total", "macro_base"]
+    region: "CN"
+    industries: ["automotive_nev"]
+    domain: "mps.gov.cn"
+    source_tier: "A"
+    key_metrics: ["全国机动车与汽车保有量", "新能源汽车保有量与新注册登记量", "机动车驾驶人数", "户籍人口统计"]
+    query_templates:
+      - "site:mps.gov.cn {year} 全国机动车保有量 新能源汽车"
+    caliber_pitfalls: "公安部“新注册登记量”为上牌实绩（含乘用车+商用车），区别于乘联分会狭义乘用车零售与中汽协整车厂批发口径"
+    enabled: true
+
+  - id: "cn_moe"
+    name: "教育部"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["macro_base", "industry_total"]
+    region: "CN"
+    industries: ["real_estate_edu_agri"]
+    domain: "moe.gov.cn"
+    source_tier: "A"
+    key_metrics: ["各级各类学历教育在校生数与招生数", "全国教育经费总投入", "民办学校与高校数量", "高考/考研报名人数"]
+    query_templates:
+      - "site:moe.gov.cn {year} 全国教育事业发展统计公报"
+    caliber_pitfalls: "教育经费统计口径以公办财政性投入为主，测算商业化教培/职教/教育硬件市场时仅可用于核定目标学生基数"
+    enabled: true
+
+  - id: "cn_mohurd"
+    name: "住房和城乡建设部（住建部）"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total", "macro_base"]
+    region: "CN"
+    industries: ["real_estate_edu_agri", "home_appliance"]
+    domain: "mohurd.gov.cn"
+    source_tier: "A"
+    key_metrics: ["全国建筑业总产值", "房屋竣工与施工面积", "城镇人均住房建筑面积", "城市市政公用设施建设（老旧小区改造等）"]
+    query_templates:
+      - "site:mohurd.gov.cn {year} 城乡建设统计年鉴 {metric}"
+      - "site:mohurd.gov.cn {year} 建筑业发展统计分析"
+    caliber_pitfalls: "新房竣工面积不等于实际家装/家电交付量，需区分毛坯房与精装房交付比例以及二手房存量翻新需求"
+    enabled: true
+
+  - id: "cn_moa"
+    name: "农业农村部"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total", "policy_forecast_ref"]
+    region: "CN"
+    industries: ["real_estate_edu_agri", "pet_food"]
+    domain: "moa.gov.cn"
+    source_tier: "A"
+    key_metrics: ["畜牧水产产量", "全国饲料总产量与宠物饲料生产许可", "农产品批发价格指数", "生猪存出栏量"]
+    query_templates:
+      - "site:moa.gov.cn {year} 全国饲料工业发展概况 宠物饲料"
+      - "site:moa.gov.cn {year} {metric} 统计"
+    caliber_pitfalls: "农业农村部饲料工业数据按生产端工厂统计，出口占比高的细分（如宠物食品）必须扣减海关出口量才等于国内市场供给"
+    enabled: true
+
+  - id: "cn_mohrss"
+    name: "人力资源和社会保障部（人社部）"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["macro_base", "industry_total"]
+    region: "CN"
+    industries: ["real_estate_edu_agri"]
+    domain: "mohrss.gov.cn"
+    source_tier: "A"
+    key_metrics: ["全国就业人员与城镇新增就业", "人力资源服务机构营收与服务人次", "社保参保人数与基金收支"]
+    query_templates:
+      - "site:mohrss.gov.cn {year} 人力资源和社会保障事业发展统计公报"
+    caliber_pitfalls: "人力资源服务业总营收包含大量劳务派遣代收代付薪酬流水（毛流水口径），远高于招聘平台/猎头净服务收入"
+    enabled: true
+
+  - id: "cn_mnr"
+    name: "自然资源部"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total", "macro_base"]
+    region: "CN"
+    industries: ["metals_steel_materials", "real_estate_edu_agri"]
+    domain: "mnr.gov.cn"
+    source_tier: "A"
+    key_metrics: ["全国矿产资源储量与开采总量指标（稀土等）", "国有建设用地供应量", "海洋经济统计公报"]
+    query_templates:
+      - "site:mnr.gov.cn {year} 中国矿产资源报告 {metric}"
+      - "site:mnr.gov.cn {year} 中国海洋经济统计公报"
+    caliber_pitfalls: "矿产储量与当年有效商品供给量差异极大，开采总量控制指标不直接等于当年实际销量（含库存与进口调节）"
+    enabled: true
+
+  - id: "cn_sport"
+    name: "国家体育总局"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total", "macro_base"]
+    region: "CN"
+    industries: ["real_estate_edu_agri", "apparel_textile"]
+    domain: "sport.gov.cn"
+    source_tier: "A"
+    key_metrics: ["全国体育产业总规模与增加值", "体育场地数量与面积", "经常参加体育锻炼人数比例"]
+    query_templates:
+      - "site:sport.gov.cn {year} 全国体育产业总规模与增加值数据公告"
+    caliber_pitfalls: "体育产业总规模（总产出）含上游体育用品制造出口与场地基建，远大于国内 C 端体育消费规模；公告常滞后 1 年"
+    enabled: true
+
+  - id: "cn_nfra"
+    name: "国家金融监督管理总局（金融监管总局）"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total"]
+    region: "CN"
+    industries: ["finance_capital", "healthcare_pharma"]
+    domain: "nfra.gov.cn"
+    source_tier: "A"
+    key_metrics: ["银行业总资产与净利润", "保险业原保险保费收入与赔付支出（人身险/财险/健康险）", "普惠小微贷款余额"]
+    query_templates:
+      - "site:nfra.gov.cn {year} 保险业经营情况表 保费收入"
+      - "site:nfra.gov.cn {year} 银行业保险业主要监管指标"
+    caliber_pitfalls: "原保险保费收入不等于新单保费（NBV），健康险保费不等于商业医疗实际赔付额；原银保监会已整合为金融监管总局"
+    enabled: true
+
+  - id: "cn_csrc"
+    name: "中国证券监督管理委员会（中国证监会）"
+    group: "ministries"
+    layer: "macro"
+    metric_types: ["industry_total", "policy_forecast_ref"]
+    region: "CN"
+    industries: ["finance_capital"]
+    domain: "csrc.gov.cn"
+    source_tier: "A"
+    key_metrics: ["A股上市公司行业分类结果", "资本市场股票/债券融资额", "期货市场成交额"]
+    query_templates:
+      - "site:csrc.gov.cn {year} 统计数据 {metric}"
+    caliber_pitfalls: "证监会行业分类按上市公司营收占比划分，跨界龙头可能归入非直觉行业分类，提取行业内上市公司名单时须人工复核"
+    enabled: true
+
+  # ============================================================================
+  # [A3] 核心行业协会与国家级智库（24 条，覆盖 12+ 主流赛道 · 全部 A 级）
+  # ============================================================================
+  - id: "cn_ccfa"
+    name: "中国连锁经营协会（CCFA）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total", "market_share_crn", "channel_retail_monitor"]
+    region: "CN"
+    industries: ["consumer_retail", "fnb_restaurant"]
+    domain: "ccfa.org.cn"
+    source_tier: "A"
+    key_metrics: ["中国连锁Top100销售额与门店数", "中国便利店发展报告", "特许连锁百强", "超市/购物中心经营基准"]
+    query_templates:
+      - "site:ccfa.org.cn {year} 中国连锁Top100 便利店 {metric}"
+      - "中国连锁经营协会 {year} {industry} 报告 规模 门店"
+    caliber_pitfalls: "CCFA 榜单多为“含税终端销售额（GMV/门店营业额）”口径，包含加盟店流水，高于连锁品牌总部财报净营收"
+    enabled: true
+
+  - id: "cn_ccas"
+    name: "中国烹饪协会"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total", "policy_forecast_ref"]
+    region: "CN"
+    industries: ["fnb_restaurant"]
+    domain: "ccas.com.cn"
+    source_tier: "A"
+    key_metrics: ["全国餐饮收入月度/年度运行分析", "中国餐饮百强榜单", "限额以上餐饮占比"]
+    query_templates:
+      - "site:ccas.com.cn {year} 全国餐饮市场分析 餐饮收入"
+      - "中国烹饪协会 {year} 中国餐饮业年度报告"
+    caliber_pitfalls: "全国餐饮收入引用统计局口径，含正餐、快餐、饮品、团餐全品类；与窄门餐眼（偏连锁品牌）对比时需拆清夫妻店长尾占比"
+    enabled: true
+
+  - id: "cn_cada_alcohol"
+    name: "中国酒业协会"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total", "market_share_crn"]
+    region: "CN"
+    industries: ["alcohol_beverage"]
+    domain: "cada.cc"
+    source_tier: "A"
+    key_metrics: ["规上白酒/啤酒/葡萄酒/黄酒总产量", "规上酒企销售收入与利润总额", "吨酒均价"]
+    query_templates:
+      - "site:cada.cc {year} 酿酒行业 白酒 啤酒 销售收入 产量"
+      - "中国酒业协会 {year} 中国酒业产业发展报告"
+    caliber_pitfalls: "协会公布的规上酒企销售收入为“酒厂出厂口径（不含渠道加价）”，测算终端开瓶零售额须显式乘以渠道加价倍数"
+    enabled: true
+
+  - id: "cn_caffci"
+    name: "中国香料香精化妆品工业协会（中国香化协会）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total", "market_share_crn"]
+    region: "CN"
+    industries: ["beauty_cosmetics"]
+    domain: "caffci.org"
+    source_tier: "A"
+    key_metrics: ["中国化妆品全渠道交易总额", "国货美妆市占率", "护肤/彩妆/洗护细分结构"]
+    query_templates:
+      - "site:caffci.org {year} 中国化妆品市场 交易总额 国货"
+      - "中国香化协会 {year} 化妆品 行业数据 规模"
+    caliber_pitfalls: "统计局限额以上化妆品零售额仅覆盖大中型零售商（约 4000+ 亿），显著低于香化协会全渠道测算口径（约 1 万亿），严禁混比"
+    enabled: true
+
+  - id: "cn_cntac"
+    name: "中国纺织工业联合会（中纺联）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total"]
+    region: "CN"
+    industries: ["apparel_textile"]
+    domain: "cntac.org.cn"
+    source_tier: "A"
+    key_metrics: ["规上纺织服装企业营收与产量", "纺织品服装出口额", "内销穿类商品零售增速"]
+    query_templates:
+      - "site:cntac.org.cn {year} 纺织行业经济运行 服装 营收"
+    caliber_pitfalls: "中国纺织服装出口占比高，企业产值与国内消费市场规模差距悬殊，必须用海关出口额做市场守恒剥离"
+    enabled: true
+
+  - id: "cn_gpc_gaming"
+    name: "中国音像与数字出版协会游戏工委（音数协游戏工委 GPC）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total", "market_share_crn"]
+    region: "CN"
+    industries: ["gaming"]
+    domain: "cgigc.com.cn"
+    source_tier: "A"
+    key_metrics: ["中国游戏市场实际销售收入", "移动/客户端/网页/主机/小游戏细分收入", "中国游戏用户规模", "自研游戏海外市场收入"]
+    query_templates:
+      - "site:cgigc.com.cn {year} 中国游戏产业报告 实际销售收入"
+      - "音数协游戏工委 {year} 中国游戏产业报告 {metric}"
+    caliber_pitfalls: "核心坑点：①“实际销售收入”为国内玩家充值流水口径（含应用商店分成），高于游戏厂商财报净营收；② 严格区分“国内市场实际销售收入”与“中国自研游戏海外收入”，切勿加混"
+    enabled: true
+
+  - id: "cn_cta_tourism"
+    name: "中国旅游研究院（文化和旅游部数据中心）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total", "macro_base"]
+    region: "CN"
+    industries: ["tourism_hotel"]
+    domain: "ctaweb.org.cn"
+    source_tier: "A"
+    key_metrics: ["国内出游总人次", "国内游客出游总花费", "人均出游花费", "出入境旅游人次"]
+    query_templates:
+      - "site:ctaweb.org.cn {year} 国内旅游 抽样调查 出游人次 总花费"
+      - "中国旅游研究院 {year} 旅游经济运行分析"
+    caliber_pitfalls: "国内游客总花费包含交通、住宿、餐饮、门票、购物全链条消费（宽口径），测算单一 OTA 或酒店赛道须拆出对应支出占比"
+    enabled: true
+
+  - id: "cn_capa"
+    name: "中国演出行业协会（CAPA）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total"]
+    region: "CN"
+    industries: ["movie_entertainment", "tourism_hotel"]
+    domain: "capa.com.cn"
+    source_tier: "A"
+    key_metrics: ["全国营业性演出场次", "演出票房收入（演唱会/音乐节/话剧/旅游演艺）", "观演人次"]
+    query_templates:
+      - "site:capa.com.cn {year} 全国演出市场简报 票房收入"
+      - "中国演出行业协会 {year} 演出市场 票房 演唱会"
+    caliber_pitfalls: "演出票房为直接票务收入（不含黄牛溢价与带动周边食宿交通消费），勿将“综合带动消费”与纯票房混淆"
+    enabled: true
+
+  - id: "cn_caam"
+    name: "中国汽车工业协会（中汽协 CAAM）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total", "market_share_crn"]
+    region: "CN"
+    industries: ["automotive_nev"]
+    domain: "caam.org.cn"
+    source_tier: "A"
+    key_metrics: ["汽车与新能源汽车产销量（乘用车+商用车）", "汽车整车出口量", "中国品牌乘用车份额", "动力电池装车量"]
+    query_templates:
+      - "site:caam.org.cn {year} 汽车工业产销情况 新能源汽车 出口"
+      - "中汽协 {year}年 汽车产销 新能源 商用车 乘用车"
+    caliber_pitfalls: "核心坑点：① 中汽协“销量”系主机厂出厂批发口径且【包含整车出口】；② 含商用车；③ 严禁与乘联分会（中国汽车流通协会）混淆名称或直接混比"
+    enabled: true
+
+  - id: "cn_cpca"
+    name: "乘联分会（中国汽车流通协会汽车市场研究分会 CPCA）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total", "market_share_crn", "channel_retail_monitor"]
+    region: "CN"
+    industries: ["automotive_nev"]
+    domain: "cada.cn"
+    source_tier: "A"
+    key_metrics: ["狭义乘用车国内零售销量", "新能源乘用车零售渗透率", "厂商批发/零售排名", "分价位段销量结构"]
+    query_templates:
+      - "site:cada.cn 乘联分会 {year}年 全国乘用车市场分析 新能源 零售"
+      - "乘联分会 {year}年 新能源乘用车 零售销量 渗透率"
+    caliber_pitfalls: "核心坑点：① 乘联分会隶属中国汽车流通协会，绝不可误称为中汽协；② 严格区分其“国内零售口径（不含出口、不含微客商用车）”与“厂商批发口径（含出口）”"
+    enabled: true
+
+  - id: "cn_cheaa"
+    name: "中国家用电器协会（CHEAA）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total", "policy_forecast_ref"]
+    region: "CN"
+    industries: ["home_appliance"]
+    domain: "cheaa.org"
+    source_tier: "A"
+    key_metrics: ["家电行业主营业务收入与利润", "大家电/小家电产销与出口额", "家电保有量与以旧换新政策"]
+    query_templates:
+      - "site:cheaa.org {year} 家电行业 运行 营收 出口"
+      - "中国家用电器协会 {year} 行业数据 {metric}"
+    caliber_pitfalls: "家电协会“行业主营业务收入”系制造业出厂口径且包含大量外销出口，显著区别于奥维云网（国内零售推总口径）"
+    enabled: true
+
+  - id: "cn_caict"
+    name: "中国信息通信研究院（中国信通院 CAICT）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total", "policy_forecast_ref"]
+    region: "CN"
+    industries: ["ict_ai_robotics", "mobile_internet_app"]
+    domain: "caict.ac.cn"
+    source_tier: "A"
+    key_metrics: ["国内市场手机出货量与5G占比", "云计算/人工智能/算力白皮书规模", "数字经济规模"]
+    query_templates:
+      - "site:caict.ac.cn {year} 国内手机市场运行分析报告"
+      - "site:caict.ac.cn {year} 白皮书 {industry} 规模 filetype:pdf"
+    caliber_pitfalls: "手机数据为国内市场“出货量”（进渠道口径，略异于激活零售量）；数字经济规模含传统产业数字化增加值，绝不可用于单一软件/AI 赛道"
+    enabled: true
+
+  - id: "cn_cnnic"
+    name: "中国互联网络信息中心（CNNIC）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["macro_base", "industry_total"]
+    region: "CN"
+    industries: ["mobile_internet_app", "ict_ai_robotics", "gaming", "consumer_retail"]
+    domain: "cnnic.net.cn"
+    source_tier: "A"
+    key_metrics: ["中国网民规模与互联网普及率", "网购/短视频/网约车/在线医疗/生成式AI用户规模与使用率", "人均每周上网时长"]
+    query_templates:
+      - "site:cnnic.net.cn 中国互联网络发展状况统计报告 {year} {metric}"
+    caliber_pitfalls: "CNNIC 用户规模基于抽样调查“近半年使用过某应用的人数”，不等于活跃付费用户（MAU/付费率需另行交叉核验）"
+    enabled: true
+
+  - id: "cn_csia_semi"
+    name: "中国半导体行业协会（CSIA）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total"]
+    region: "CN"
+    industries: ["semiconductor_storage", "ict_ai_robotics"]
+    domain: "csia.net.cn"
+    source_tier: "A"
+    key_metrics: ["中国集成电路产业销售额", "设计/制造/封测三环节销售额结构", "集成电路进出口额"]
+    query_templates:
+      - "site:csia.net.cn {year} 中国集成电路产业销售额 设计 制造 封测"
+      - "中国半导体行业协会 {year} 集成电路 销售额"
+    caliber_pitfalls: "核心坑点：中国半导体协会“产业销售额 = 设计 + 制造 + 封测三环节简单相加”，存在产业链上下游重复统计，且属本土供给端产值，不等于国内芯片终端采购市场规模"
+    enabled: true
+
+  - id: "cn_cie_robotics"
+    name: "中国电子学会（CIE · 机器人与电子信息智库）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total", "policy_forecast_ref"]
+    region: "CN"
+    industries: ["ict_ai_robotics"]
+    domain: "cie.org.cn"
+    source_tier: "A"
+    key_metrics: ["中国工业/服务/特种机器人市场规模", "人形机器人产业预期", "电子信息领域研究报告"]
+    query_templates:
+      - "site:cie.org.cn 中国机器人产业发展报告 {year}"
+      - "中国电子学会 {year} 机器人 市场规模"
+    caliber_pitfalls: "注意区分“工业机器人本体”与“系统集成（通常为本体 3~4 倍）”两种规模口径，且报告中部分金额以美元计价须统一汇率"
+    enabled: true
+
+  - id: "cn_cec_power"
+    name: "中国电力企业联合会（中电联 CEC）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total", "policy_forecast_ref"]
+    region: "CN"
+    industries: ["energy_power_pv"]
+    domain: "cec.org.cn"
+    source_tier: "A"
+    key_metrics: ["全社会用电量与分产业用电", "全国发电装机容量与新增装机（风电/光伏/火电/核电）", "电网工程投资额"]
+    query_templates:
+      - "site:cec.org.cn {year} 全国电力供需形势分析预测报告"
+      - "中电联 {year} 全社会用电量 新增装机"
+    caliber_pitfalls: "区分装机容量（GW，存量产能）与发电量（亿千瓦时，实际产出），以及“并网口径”与“组件出货口径”的容配比差异"
+    enabled: true
+
+  - id: "cn_cpia_pv"
+    name: "中国光伏行业协会（CPIA）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total", "policy_forecast_ref"]
+    region: "CN"
+    industries: ["energy_power_pv"]
+    domain: "chinapv.org.cn"
+    source_tier: "A"
+    key_metrics: ["光伏新增装机量与预测（国内/全球）", "多晶硅/硅片/电池片/组件产量", "光伏产品出口量与出口额"]
+    query_templates:
+      - "site:chinapv.org.cn {year} 光伏行业发展回顾与展望 装机 产量"
+      - "中国光伏行业协会 {year} 光伏 新增装机 出口"
+    caliber_pitfalls: "光伏制造端产能高度外向出口，装机按交流侧（GWac）而组件出货多按直流侧（GWdc），二者存在约 1.15~1.25 容配比差"
+    enabled: true
+
+  - id: "cn_cisa_steel"
+    name: "中国钢铁工业协会（中钢协 CISA）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total"]
+    region: "CN"
+    industries: ["metals_steel_materials"]
+    domain: "chinaisa.org.cn"
+    source_tier: "A"
+    key_metrics: ["全国粗钢与钢材产量", "重点统计钢企营收与利润", "中国钢材价格指数（CSPI）", "钢材表观消费量"]
+    query_templates:
+      - "site:chinaisa.org.cn {year} 粗钢 产量 表观消费量 钢材"
+    caliber_pitfalls: "钢材产量含钢厂内部重复加工材，测算市场总量须以“粗钢表观消费量 = 粗钢产量 − 净出口折粗钢”为基准"
+    enabled: true
+
+  - id: "cn_camdi_med"
+    name: "中国医疗器械行业协会（CAMDI）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total", "policy_forecast_ref"]
+    region: "CN"
+    industries: ["healthcare_pharma"]
+    domain: "camdi.cn"
+    source_tier: "A"
+    key_metrics: ["中国医疗器械市场规模", "医疗设备/高值耗材/低值耗材/IVD 细分占比", "医疗器械进出口"]
+    query_templates:
+      - "site:camdi.cn {year} 中国医疗器械 市场规模 蓝皮书"
+      - "中国医疗器械行业协会 {year} 医疗器械 市场规模 营收"
+    caliber_pitfalls: "严分“制造端工业营收”（出厂/含出口）与“国内医院及零售终端采购规模”（含进口与流通加价）"
+    enabled: true
+
+  - id: "cn_cflp_logistics"
+    name: "中国物流与采购联合会（中物联 CFLP）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total", "macro_base"]
+    region: "CN"
+    industries: ["logistics_transport"]
+    domain: "chinawuliu.com.cn"
+    source_tier: "A"
+    key_metrics: ["社会物流总额", "社会物流总费用与占GDP比率", "物流业总收入", "冷链物流/即时配送市场规模", "中国制造业PMI"]
+    query_templates:
+      - "site:chinawuliu.com.cn {year} 全国物流运行情况通报 物流业总收入"
+      - "中物联 {year} {industry} 市场规模 报告"
+    caliber_pitfalls: "核心坑点：“社会物流总额”（数百万亿）是被运输物品的货值总和，绝不可当成物流行业市场规模！物流服务盘子应看“物流业总收入”或“社会物流总费用”"
+    enabled: true
+
+  - id: "cn_cfia_feed"
+    name: "中国饲料工业协会"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total"]
+    region: "CN"
+    industries: ["pet_food", "real_estate_edu_agri"]
+    domain: "chinafeed.com.cn"
+    source_tier: "A"
+    key_metrics: ["全国工业饲料总产量与总产值", "宠物饲料产量与产值", "猪/禽/反刍/水产饲料产量"]
+    query_templates:
+      - "site:chinafeed.com.cn {year} 全国饲料工业发展概况 宠物饲料"
+      - "中国饲料工业协会 {year} 宠物饲料 产量 万吨"
+    caliber_pitfalls: "宠物饲料产量为国内工厂商业化生产总量（含大量出口代工），必须减去海关出口量、加上进口量并区分出厂价与终端零售价；不含家庭自制剩饭喂养"
+    enabled: true
+
+  - id: "cn_amac"
+    name: "中国证券投资基金业协会（中基协 AMAC）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total"]
+    region: "CN"
+    industries: ["finance_capital"]
+    domain: "amac.org.cn"
+    source_tier: "A"
+    key_metrics: ["公募基金净值规模（按类型）", "私募基金管理规模（股权/证券/创投）", "资管产品备案规模"]
+    query_templates:
+      - "site:amac.org.cn {year} 公募基金 市场数据 净值"
+      - "site:amac.org.cn {year} 私募基金管理人登记及产品备案月报"
+    caliber_pitfalls: "基金资产净值（AUM）是管理资产规模，测算基金行业营业收入须乘以对应产品综合管理费率"
+    enabled: true
+
+  - id: "cn_chinabond"
+    name: "中国债券信息网（中央结算公司）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["industry_total"]
+    region: "CN"
+    industries: ["finance_capital"]
+    domain: "chinabond.com.cn"
+    source_tier: "A"
+    key_metrics: ["债券托管余额与发行量", "中债国债收益率曲线", "地方债/金融债/信用债结构"]
+    query_templates:
+      - "site:chinabond.com.cn {year} 债券市场统计分析报告"
+    caliber_pitfalls: "区分中债登托管量与全市场债券托管量（另含上清所与交易所托管部分）"
+    enabled: true
+
+  - id: "cn_chinamoney"
+    name: "中国外汇交易中心（中国货币网 CFETS）"
+    group: "associations"
+    layer: "industry"
+    metric_types: ["macro_base", "industry_total"]
+    region: "CN"
+    industries: ["finance_capital"]
+    domain: "chinamoney.com.cn"
+    source_tier: "A"
+    key_metrics: ["人民币汇率中间价（用于跨币种统一换算）", "Shibor / LPR", "银行间市场成交额"]
+    query_templates:
+      - "site:chinamoney.com.cn {year} 人民币汇率中间价 年度均价"
+    caliber_pitfalls: "跨币种测算（如港股/美股美元报表转人民币亿元）优先采用对应年度全年平均汇率，而非单日年末收盘汇率"
+    enabled: true
+
+  # ============================================================================
+  # [A4] 垂直行业监测站（9 条 · 全部升格为 A 级，保留严格口径防坑提示）
+  # ============================================================================
+  - id: "cn_canyandata"
+    name: "窄门餐眼（餐饮垂直监测站）"
+    group: "vertical_monitors"
+    layer: "industry"
+    metric_types: ["channel_retail_monitor", "market_share_crn"]
+    region: "CN"
+    industries: ["fnb_restaurant"]
+    domain: "canyandata.com"
+    source_tier: "A"
+    key_metrics: ["餐饮连锁品牌全国门店数", "品牌城市线级分布", "品类人均客单价", "新开/闭店净增数"]
+    query_templates:
+      - "site:canyandata.com {industry} 门店数 人均"
+      - "窄门餐眼 {year} {industry} 门店数 客单价"
+    caliber_pitfalls: "偏重连锁与线上留痕餐饮门店（路边夫妻店、食堂团餐覆盖不全）；客单价多取自大众点评/团购均值，存在偏高或券后折价偏差；付费深导功能按 BYOD 处理"
+    enabled: true
+
+  - id: "cn_maoyan"
+    name: "猫眼专业版（影视票房垂直监测站）"
+    group: "vertical_monitors"
+    layer: "industry"
+    metric_types: ["industry_total", "channel_retail_monitor", "market_share_crn"]
+    region: "CN"
+    industries: ["movie_entertainment"]
+    domain: "maoyan.com"
+    source_tier: "A"
+    key_metrics: ["年度/月度电影总票房（含服务费/不含服务费）", "观影总人次与平均票价", "影院与银幕数", "单部影片与院线份额"]
+    query_templates:
+      - "猫眼专业版 {year} 中国电影市场数据洞察 总票房 观影人次"
+      - "site:maoyan.com {year} 票房"
+    caliber_pitfalls: "核心坑点：① 严格区分“综合票房（含电商服务费，一般多出 ~7%~9%）”与“分账票房（不含服务费）”；② 仅覆盖院线电影票房，不含流媒体网络大电影与衍生品收入"
+    enabled: true
+
+  - id: "cn_endata"
+    name: "艺恩数据（影视文娱垂直监测站）"
+    group: "vertical_monitors"
+    layer: "industry"
+    metric_types: ["industry_total", "channel_retail_monitor", "market_share_crn"]
+    region: "CN"
+    industries: ["movie_entertainment"]
+    domain: "endata.cn"
+    source_tier: "A"
+    key_metrics: ["电影年度/月度票房与影院排名", "剧集/综艺/微短剧播映热度与市场报告", "内容营销监测"]
+    query_templates:
+      - "site:endata.cn {year} 票房 {metric}"
+      - "艺恩数据 {year} {industry} 市场规模 报告"
+    caliber_pitfalls: "可与猫眼专业版互验院线票房；剧集/短剧播映指数属于相对热度指标，不能直接等同于货币营收，需查付费分账或广告营收拆解"
+    enabled: true
+
+  - id: "cn_qimai"
+    name: "七麦数据（移动 App 垂直监测站）"
+    group: "vertical_monitors"
+    layer: "industry"
+    metric_types: ["channel_retail_monitor", "market_share_crn"]
+    region: "CN"
+    industries: ["mobile_internet_app", "gaming"]
+    domain: "qimai.cn"
+    source_tier: "A"
+    key_metrics: ["iOS/安卓应用下载量估算", "App Store 畅销榜排名", "iOS 端内购收入预估"]
+    query_templates:
+      - "七麦数据 {year} {industry} iOS 收入 下载量 排行"
+    caliber_pitfalls: "核心坑点：① 国内安卓商店碎片化严重，七麦收入预估主要基于 iOS App Store 榜单模型，严重缺失安卓与官网直充流水；② 推算全渠道流水须显式乘以安卓/官网系数并结合游戏工委或财报交叉校验"
+    enabled: true
+
+  - id: "cn_avc"
+    name: "奥维云网 AVC（家电与泛家居垂直监测站）"
+    group: "vertical_monitors"
+    layer: "industry"
+    metric_types: ["industry_total", "channel_retail_monitor", "market_share_crn"]
+    region: "CN"
+    industries: ["home_appliance"]
+    domain: "avc-mr.com"
+    source_tier: "A"
+    key_metrics: ["中国家电全渠道推总零售额与零售量", "线上/线下均价与份额", "白电/黑电/厨卫/清洁电器细分数据"]
+    query_templates:
+      - "奥维云网 {year} 中国家电市场 推总 零售额 零售量"
+      - "奥维云网 {year} {industry} 零售额 均价 线上 线下"
+    caliber_pitfalls: "核心坑点：① 奥维“推总数据”是全渠道终端含税零售口径（大于出厂营收）；② 区分其“监测数据”（仅覆盖监测样本门店/平台）与“推总数据”（外推全国全渠道），严禁把监测数据当全国大盘"
+    enabled: true
+
+  - id: "cn_yiche_pcauto"
+    name: "易车销量榜 / 太平洋汽车榜（汽车单车型终端销量监测）"
+    group: "vertical_monitors"
+    layer: "industry"
+    metric_types: ["channel_retail_monitor", "market_share_crn"]
+    region: "CN"
+    industries: ["automotive_nev"]
+    domain: "yiche.com"
+    source_tier: "A"
+    key_metrics: ["单一车型月度/年度零售销量", "分价格带/分能源类型/分车身形态（SUV/轿车/MPV）销量榜"]
+    query_templates:
+      - "site:yiche.com {year} 销量榜 新能源 {metric}"
+      - "易车销量榜 {year}年 {metric} 零售销量"
+    caliber_pitfalls: "极适合做 SAM 价位段切分（如 15-30 万新能源 SUV）和自下而上单车加总；但榜上标示的“指导价”≠ 终端实际成交均价，存在优惠与选装差"
+    enabled: true
+
+  - id: "cn_gasgoo"
+    name: "盖世汽车研究院（汽车供应链与新能源垂直监测）"
+    group: "vertical_monitors"
+    layer: "industry"
+    metric_types: ["industry_total", "market_share_crn", "channel_retail_monitor"]
+    region: "CN"
+    industries: ["automotive_nev"]
+    domain: "gasgoo.com"
+    source_tier: "A"
+    key_metrics: ["汽车零部件与智能座舱/智驾装机量排行榜", "新能源三电供应商份额", "乘用车终端上险量细分统计"]
+    query_templates:
+      - "site:gasgoo.com 盖世汽车研究院 {year} 装机量 市场份额 {metric}"
+      - "盖世汽车研究院 {year} {metric} 排行榜 渗透率"
+    caliber_pitfalls: "智能网联与三电装机量统计多基于“国内标配乘用车上险口径”，不含后装改装与整车出口配套，做全球 Tier1 规模测算须补算海外装机"
+    enabled: true
+
+  - id: "cn_cfm"
+    name: "中国闪存市场（CFM · 存储芯片垂直监测站）"
+    group: "vertical_monitors"
+    layer: "industry"
+    metric_types: ["channel_retail_monitor", "industry_total", "market_share_crn"]
+    region: "CN"
+    industries: ["semiconductor_storage"]
+    domain: "chinaflashmarket.com"
+    source_tier: "A"
+    key_metrics: ["NAND Flash / DRAM 现货价格与合约价走势", "全球与中国存储市场规模与原厂份额", "SSD/内存条渠道行情"]
+    query_templates:
+      - "site:chinaflashmarket.com {year} 存储 市场规模 价格 {metric}"
+      - "中国闪存市场 {year} NAND DRAM 规模 份额"
+    caliber_pitfalls: "存储芯片周期性极强，渠道现货价与大客户季度合约价偏离显著，测算全年规模切忌拿年末单周现货价乘全年出货量"
+    enabled: true
+
+  - id: "cn_smm"
+    name: "上海有色网（SMM · 有色金属与新能源材料垂直监测）"
+    group: "vertical_monitors"
+    layer: "industry"
+    metric_types: ["channel_retail_monitor", "industry_total"]
+    region: "CN"
+    industries: ["metals_steel_materials", "energy_power_pv", "automotive_nev"]
+    domain: "smm.cn"
+    source_tier: "A"
+    key_metrics: ["碳酸锂/铜/铝/稀土等现货均价", "国内月度/年度冶炼与正负极材料产量", "产能利用率与库存"]
+    query_templates:
+      - "site:smm.cn {year} {metric} 产量 均价"
+      - "上海有色网 SMM {year} {metric} 产量 消费量 均价"
+    caliber_pitfalls: "有色与锂电材料现货价波动剧烈，年度规模测算须用加权年度均价；区分金属吨（折纯）与实物吨（如碳酸锂当量 LCE）"
+    enabled: true
+
+  # ============================================================================
+  # [A5] 券商研报公开入口与企业法定披露（5 条 · 全部 A 级）
+  # ============================================================================
+  - id: "cn_eastmoney_report"
+    name: "东方财富研报中心（公开券商行业与公司深度报告）"
+    group: "filings_and_research"
+    layer: "industry"
+    metric_types: ["industry_total", "market_share_crn", "company_financials", "value_chain_coeff", "policy_forecast_ref"]
+    region: "CN"
+    industries: ["ALL"]
+    domain: "data.eastmoney.com"
+    source_tier: "A"
+    key_metrics: ["券商行业深度规模测算模型", "竞争格局 CRn 拆解", "产业链加价与毛利结构", "龙头业绩分拆预测"]
+    query_templates:
+      - "site:data.eastmoney.com {industry} 行业深度 市场规模 {year}"
+      - "{industry} 行业深度报告 市场规模 测算 证券 {year} filetype:pdf"
+    caliber_pitfalls: "执行「研报 3 页速读法」：直看规模测算页、核心假设表与图表底部“资料来源”脚注；不同券商间常引用同一份二手白皮书，须回溯底层出处防伪独立"
+    enabled: true
+
+  - id: "cn_ipo_industry_overview"
+    name: "龙头招股书「行业概览」（合法免费穿透欧睿/沙利文/灼识数据）"
+    group: "filings_and_research"
+    layer: "industry"
+    metric_types: ["industry_total", "market_share_crn", "value_chain_coeff", "channel_retail_monitor"]
+    region: "CN"
+    industries: ["ALL"]
+    domain: ""
+    source_tier: "A"
+    key_metrics: ["第三方权威机构定制行业规模与5年预测", "按零售额/出厂额清晰标注的 CR5 竞争格局表", "细分品类与渠道结构拆解"]
+    query_templates:
+      - "{industry} 招股说明书 \"行业概览\" 弗若斯特沙利文 OR 灼识咨询 OR 欧睿 {year} filetype:pdf"
+      - "site:hkexnews.hk {industry} 行业概览 市场规模 市场份额"
+      - "site:cninfo.com.cn {industry} 招股说明书 市场规模 竞争格局"
+    caliber_pitfalls: "招股书「行业概览」须经保荐人与交易所合规核查，口径注释最清晰；但发行人有时会按利于自身排名的方式定义细分子赛道，务必核对“按零售额/GMV/出厂额/销量”哪一种排名"
+    enabled: true
+
+  - id: "cn_cninfo"
+    name: "巨潮资讯网（A 股法定信息披露，含沪深北交所）"
+    group: "filings_and_research"
+    layer: "company"
+    metric_types: ["company_financials", "value_chain_coeff", "market_share_crn"]
+    region: "CN"
+    industries: ["ALL"]
+    domain: "cninfo.com.cn"
+    source_tier: "A"
+    key_metrics: ["经审计年度报告/半年度报告", "分产品营收与毛利率", "分地区（境内/境外）营收", "产销量与库存量表"]
+    query_templates:
+      - "site:cninfo.com.cn {company} {year}年年度报告 分产品 分地区"
+      - "{company} {year}年年度报告 \"分产品\" \"分地区\" \"产销量\" filetype:pdf"
+    caliber_pitfalls: "核心坑点：① 上市公司年报营收为【不含增值税的出厂/提供方净营收】，测终端零售额必乘渠道加价还原；② 必拆出“中国境内”分部与“目标业务线”，严禁拿集团合并总营收直接倒推国内细分盘子"
+    enabled: true
+
+  - id: "cn_hkexnews"
+    name: "港交所披露易（港股法定信息披露）"
+    group: "filings_and_research"
+    layer: "company"
+    metric_types: ["company_financials", "value_chain_coeff", "market_share_crn"]
+    region: "CN"
+    industries: ["ALL", "gaming", "fnb_restaurant", "consumer_retail", "healthcare_pharma", "apparel_textile", "beauty_cosmetics"]
+    domain: "hkexnews.hk"
+    source_tier: "A"
+    key_metrics: ["国内消费/互联网/医药港股龙头年报与招股书", "平台 GMV 与货币化率", "门店数与同店日销", "分部经调整营收"]
+    query_templates:
+      - "site:hkexnews.hk {company} {year} 年度业绩 OR 年报"
+      - "site:hkexnews.hk {company} 聆讯后资料集 行业概览"
+    caliber_pitfalls: "港股部分公司采用港元或美元列报，汇总前须统一折算人民币；财年截止日可能非 12 月 31 日（如 3 月 31 日），须对齐自然年或注明财年差"
+    enabled: true
+
+  - id: "us_sec_edgar_cn"
+    name: "SEC EDGAR（美股中概股 20-F 年报 / 6-K 法定披露）"
+    group: "filings_and_research"
+    layer: "company"
+    metric_types: ["company_financials", "value_chain_coeff"]
+    region: "CN"
+    industries: ["ALL", "mobile_internet_app", "consumer_retail", "automotive_nev", "gaming", "tourism_hotel"]
+    domain: "sec.gov"
+    source_tier: "A"
+    key_metrics: ["美股上市中国龙头（拼多多/京东/网易/蔚小理/携程/BOSS直聘等）20-F 分部营收", "平台佣金/广告收入拆解", "单车交付量与毛利率"]
+    query_templates:
+      - "site:sec.gov \"{company}\" \"20-F\" {year} revenue"
+      - "{company} 20-F {year} China revenue segment"
+    caliber_pitfalls: "中概股 20-F 常同时列示人民币与美元，直接取其原版人民币（RMB）栏避免二次汇率失真；注意剥离海外平台业务（如 Temu、Trip.com 海外站）"
+    enabled: true
+
+  # ============================================================================
+  # [B] 次选补充源（6 条 · 全部 B 级，A 级缺失时补位，入账必审局部/口径偏差）
+  # ============================================================================
+  - id: "cn_eastmoney_macro"
+    name: "东方财富宏观财经数据中心"
+    group: "secondary_aggregators"
+    layer: "macro"
+    metric_types: ["macro_base"]
+    region: "CN"
+    industries: ["ALL"]
+    domain: "data.eastmoney.com"
+    source_tier: "B"
+    key_metrics: ["GDP/CPI/PPI/PMI/社零历史月度季度序列", "货币供应量与利率速览"]
+    query_templates:
+      - "site:data.eastmoney.com 宏观数据 {metric} {year}"
+    caliber_pitfalls: "系转引国家统计局/央行数据的聚合页，适合快速核验趋势与月度序列；正式定稿核心大数建议优先回核统计局原始公报"
+    enabled: true
+
+  - id: "cn_fin_summary_agg"
+    name: "东方财富 / 同花顺财务数据汇总中心"
+    group: "secondary_aggregators"
+    layer: "company"
+    metric_types: ["company_financials"]
+    region: "CN"
+    industries: ["ALL"]
+    domain: "data.10jqka.com.cn"
+    source_tier: "B"
+    key_metrics: ["同行业上市公司业绩汇总表", "主营构成简表", "历年营收增速速览"]
+    query_templates:
+      - "site:data.eastmoney.com {company} 主营构成 营收 {year}"
+      - "site:data.10jqka.com.cn {company} 业绩 {year}"
+    caliber_pitfalls: "摘要表常缺少口径附注（如是否含境外、是否并表新收购子公司、退货冲减），用于做龙头初筛极快，但入账做分母倒推前须回核巨潮/披露易年报原件"
+    enabled: true
+
+  - id: "cn_fxbaogao"
+    name: "发现报告（公开预览页）"
+    group: "commercial_research"
+    layer: "industry"
+    metric_types: ["industry_total", "market_share_crn", "channel_retail_monitor"]
+    region: "CN"
+    industries: ["ALL"]
+    domain: "fxbaogao.com"
+    source_tier: "B"
+    key_metrics: ["券商研报/第三方行业白皮书目录索引与公开摘要页"]
+    query_templates:
+      - "site:fxbaogao.com {industry} 白皮书 OR 市场规模 {year}"
+    caliber_pitfalls: "仅检索公开可见预览页，遇到 VIP 下载限制严禁绕过（改按原报告名去发布机构官网检索，或提示用户将已下载 PDF 放入 inputs/）；入账须标注报告原始发布机构而非“发现报告”"
+    enabled: true
+
+  - id: "cn_iresearch"
+    name: "艾瑞咨询（艾瑞数智公开白皮书）"
+    group: "commercial_research"
+    layer: "industry"
+    metric_types: ["industry_total", "market_share_crn", "channel_retail_monitor"]
+    region: "CN"
+    industries: ["ALL", "mobile_internet_app", "consumer_retail", "gaming"]
+    domain: "iresearch.com.cn"
+    source_tier: "B"
+    key_metrics: ["互联网与新消费细分行业公开研究报告", "用户画像与消费渗透调研"]
+    query_templates:
+      - "site:iresearch.com.cn {industry} 市场规模 报告 {year}"
+      - "艾瑞咨询 {year} {industry} 行业研究报告 市场规模"
+    caliber_pitfalls: "商业白皮书的行业规模常结合企业访谈与模型推演，口径宽窄因报告赞助方而异，务必细读报告“研究范围与统计口径定义”页并与供给侧交叉验证"
+    enabled: true
+
+  - id: "cn_iimedia"
+    name: "艾媒咨询（艾媒数据中心公开报告）"
+    group: "commercial_research"
+    layer: "industry"
+    metric_types: ["industry_total", "channel_retail_monitor"]
+    region: "CN"
+    industries: ["ALL", "consumer_retail", "fnb_restaurant", "pet_food"]
+    domain: "iimedia.cn"
+    source_tier: "B"
+    key_metrics: ["消费/餐饮/文娱细分赛道市场规模估算与 C 端问卷调研"]
+    query_templates:
+      - "site:iimedia.cn {industry} 市场规模 {year}"
+      - "艾媒咨询 {year} {industry} 市场规模 亿元"
+    caliber_pitfalls: "艾媒历史口径偏宽（常采用 C 端全景问卷或泛赛道汇总），容易与供给侧出厂/财报口径相差 2~4 倍；绝不可单独作为主锚，必须用 4 把尺子严格对账"
+    enabled: true
+
+  - id: "cn_36kr_research"
+    name: "36氪研究院（公开行研报告）"
+    group: "commercial_research"
+    layer: "industry"
+    metric_types: ["industry_total", "channel_retail_monitor", "policy_forecast_ref"]
+    region: "CN"
+    industries: ["ALL", "consumer_retail", "ict_ai_robotics"]
+    domain: "36kr.com"
+    source_tier: "B"
+    key_metrics: ["新消费/硬科技/一级市场新兴赛道专题研报与产业链图谱"]
+    query_templates:
+      - "site:36kr.com 36氪研究院 {industry} 市场规模 {year}"
+    caliber_pitfalls: "擅长新兴细分赛道产业链梳理与模式拆解，但报告中引用的规模数字多转引自第三方，入账前须核对图表脚注原始出处"
+    enabled: true
+
+# ------------------------------------------------------------------------------
+# 第三段：国际权威类比折算参考源（隔离区：严禁用于国内主路由，仅限 S3 analogy 子公式）
+# ------------------------------------------------------------------------------
+analogy_benchmarks:
+  usage_policy: >-
+    严格隔离区：本区块不参与国内市场常规寻源主路由。仅当 S2/S3 明确采用「类比折算（analogy）」
+    子公式，需要参考海外成熟市场（如日韩/欧美同发展阶段渗透率、人均消费或普及率天花板）时才可调用，
+    且必须在 model.yaml 中显式写明对标国家、发展阶段差与折算系数依据。
+  sources:
+    - id: "intl_dbnomics"
+      name: "DBnomics（全球官方宏观开源聚合库：IMF / World Bank / OECD / Eurostat）"
+      region: "GLOBAL"
+      domain: "db.nomics.world"
+      source_tier: "A"
+      key_metrics: ["日韩/欧美历史人均GDP与消费结构", "人口老龄化与城镇化长期序列", "OECD 细分行业支出对比"]
+      query_templates:
+        - "site:db.nomics.world {country} {metric}"
+        - "OECD OR World Bank {country} {metric} {year}"
+      caliber_pitfalls: "跨国对比须注意购买力平价（PPP）与现价汇率差异，以及统计分类体系差异，严禁无折算直接照搬欧美消费占比"
+      enabled: true
+
+    - id: "intl_owid"
+      name: "Our World in Data（牛津开源全球长期统计序列库）"
+      region: "GLOBAL"
+      domain: "ourworldindata.org"
+      source_tier: "A"
+      key_metrics: ["全球新能源/光伏/电力渗透曲线", "各国人口/收入/健康/互联网长期历史序列"]
+      query_templates:
+        - "site:ourworldindata.org {metric} Japan OR Korea OR China"
+      caliber_pitfalls: "每条曲线均标注原始学术或国际组织出处（如 IEA/UN/WHO），引用时应同步注明其底层官方来源与统计年份"
+      enabled: true

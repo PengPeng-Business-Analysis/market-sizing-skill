@@ -1,0 +1,231 @@
+# ==============================================================================
+# 市场规模测算 Skill — 市场界定与行业口径配置（S1 / Gate 1 专用）
+# 用途：支持用户下载、自定义与行业包分享；采用 3 层解耦架构：
+#   第 1 层 taxonomy_sources ：通用权威分类定标源（name 必填 / domain 选填，通过 ref_source_ids 复用 sources_registry.yaml）
+#   第 2 层 archetype_nodes  ：7 大商业模式原型 → 底层 2+1 计算节点行话映射（覆盖 90%+ 行业）
+#   第 3 层 industry_presets / user_overrides ：标杆行业预置包与用户确认后的本地沉淀
+# ==============================================================================
+
+config_version: "1.0"
+updated_at: "2026-12-10"
+
+# ------------------------------------------------------------------------------
+# 第 1 层：通用权威分类定标配置源（按 4 级权威阶梯排序）
+# 规范：name 必填，domain 选填（仅写官方根域名，严禁写死深层 URL）；
+#       与 sources_registry.yaml 重叠的源通过 ref_source_ids 关联，不重复维护。
+# ------------------------------------------------------------------------------
+taxonomy_sources:
+  - id: "tax_gb_4754"
+    authority_level: 1
+    authority_label: "国标与法规"
+    name: "国家标准全文公开系统 / 国民经济行业分类（GB/T 4754）"
+    domain: "openstd.samr.gov.cn"
+    ref_source_ids: ["cn_samr_std"]
+    scope: "全行业国家标准术语定义、产品分类标准（如 GB/T 19596 电动汽车术语、GB/T 4754 国民经济行业分类）"
+    lookup_tips: "优先用 site:openstd.samr.gov.cn 查现行国标定义；遇 JS 动态站收录弱时改按机构名称+标准号检索"
+
+  - id: "tax_ministries"
+    authority_level: 1
+    authority_label: "国标与法规"
+    name: "国务院各主管部委规范性文件与统计制度（统计局 / 工信部 / 商务部 / 农业农村部 / 国家卫健委 / 药监局）"
+    domain: "gov.cn"
+    ref_source_ids: ["cn_nbs", "cn_miit", "cn_mofcom", "cn_moa", "cn_nhc"]
+    scope: "部委管理办法与官方分类界定（如《宠物饲料管理办法》、新能源汽车推广目录、医疗器械分类目录）"
+    lookup_tips: "检索关键词：{品类} 分类 界定 管理办法 site:gov.cn；严禁顺手搜规模数字"
+
+  - id: "tax_associations"
+    authority_level: 2
+    authority_label: "行业协会与官方统计机构"
+    name: "全国性核心行业协会与官方研究机构（中汽协 / 乘联分会 / 音数协 / 中国饲料工业协会 / 信通院 / 连锁经营协会等）"
+    domain: ""
+    ref_source_ids:
+      - "cn_caam"
+      - "cn_cpca"
+      - "cn_gpc_gaming"
+      - "cn_cfia_feed"
+      - "cn_caict"
+      - "cn_ccfa"
+      - "cn_cheaa"
+      - "cn_camdi_med"
+    scope: "行业主流产销与消费统计口径划分（决定 S3 找数可统计性）"
+    lookup_tips: "通过 ref_source_ids 匹配对应行业协会根域名查统计口径定义，若未填 domain 则按协会全称核验 .org.cn/.cn 官网"
+
+  - id: "tax_ipo_annual"
+    authority_level: 3
+    authority_label: "龙头招股书与年报分部口径"
+    name: "A 股巨潮资讯 / 港交所披露易 / SEC 中概股招股书「行业概览」与年报主营业务分部"
+    domain: ""
+    ref_source_ids: ["cn_cninfo", "cn_hkexnews", "us_sec_edgar_cn", "cn_ipo_industry_overview"]
+    scope: "资本市场公认的赛道细分拆解（如欧睿/沙利文/灼识在招股书中的行业定义与边界排除说明）"
+    lookup_tips: "检索关键词：{龙头公司} 招股书 行业概览 定义 分类；仅看定义与细分结构，Gate 1 阶段严禁摘录规模数字"
+
+  - id: "tax_whitepaper"
+    authority_level: 3
+    authority_label: "头部白皮书与券商深度定义"
+    name: "东方财富公开券商深度报告 / 头部行业白皮书定义章节"
+    domain: "data.eastmoney.com"
+    ref_source_ids: ["cn_eastmoney_report", "cn_iresearch", "cn_iimedia", "cn_36kr_research"]
+    scope: "新兴细分赛道（如消费电子新品、AI 应用）的业界通用分类维度"
+    lookup_tips: "仅用于核验行业通行的品类边界与切面定义，需交叉确认是否与上市公司分部一致"
+
+  - id: "tax_mece_fallback"
+    authority_level: 4
+    authority_label: "MECE 兜底临时拆解"
+    name: "无国标/协会标准的新兴赛道 MECE 拆解框架（客群 × 交付形态 × 场景）"
+    domain: ""
+    ref_source_ids: []
+    scope: "仅限极新兴无统一标准的赛道兜底使用"
+    lookup_tips: "启用时必须在 Gate 1 显式声明「当前品类暂无统一国标/协会分类，以下为 MECE 临时界定」"
+
+# ------------------------------------------------------------------------------
+# 第 2 层：7 大商业模式原型 → 底层 2+1 计算节点行话映射表
+# 底层统一 3 个枚举：end_user_gross | provider_net | custom_node
+# 防冗余规则：终端零售/GMV 默认含税、品牌/厂商出厂营收默认不含增值税，作为节点注释不另开追问。
+# ------------------------------------------------------------------------------
+archetype_nodes:
+  consumer_manufacturing:
+    label: "实体消费与制造业（汽车 / 家电 / 食品饮料 / 宠物食品 / 美妆 / 服饰）"
+    end_user_gross:
+      domain_label: "终端零售额 / 消费者支付总额（含税口径）"
+      description: "最终消费者在线上线下实际支付的成交总额（含渠道加价与增值税）"
+    provider_net:
+      domain_label: "品牌/厂商出厂净营收（不含税口径）"
+      description: "剔除经销商/零售商加价及增值税后，直接对齐上市公司年报主营营收"
+    custom_node_examples:
+      - "厂商批发口径（如车企批售量/批售额）"
+      - "上游核心原材料/零部件供给口径"
+
+  digital_content_gaming:
+    label: "数字内容与游戏（手游 / 端游 / 短剧 / 长视频 / 音乐 / 网文）"
+    end_user_gross:
+      domain_label: "玩家/用户总流水（Gross Billing / 含渠道分成）"
+      description: "用户在 iOS/安卓应用商店、小程序及官网支付的总充值与订阅金额"
+    provider_net:
+      domain_label: "内容方/游戏厂商净营收（扣渠道分成后口径）"
+      description: "扣除应用商店/联运渠道分成（通常 30%~50%）后的厂商确认净收入，对齐财报"
+    custom_node_examples:
+      - "仅看 CP 研发分成收入"
+      - "仅看发行商流水或广告变现（IAA）净收入"
+
+  two_sided_platform:
+    label: "双边交易与撮合平台（电商 / 外卖 / 网约车 / OTA / 在线招聘 / 本地生活）"
+    end_user_gross:
+      domain_label: "平台总交易额（GMV / GTV，买方总支付口径）"
+      description: "平台上买卖双方达成的商品或服务总交易流水（含平台补贴与商户实收）"
+    provider_net:
+      domain_label: "平台佣金与广告净收入（GMV × Take Rate，对齐平台财报）"
+      description: "平台从 B 端商户/广告主收取的佣金、技术服务费与营销推广净收入"
+    custom_node_examples:
+      - "仅看佣金净收入（不含广告费）"
+      - "骑手/司机端履约配送费总盘"
+
+  b2b_saas_enterprise:
+    label: "B2B SaaS 与企业级软件 / AI 服务"
+    end_user_gross:
+      domain_label: "企业客户总采购支出（含软件订阅 + 实施定制 + 代理集成）"
+      description: "甲方客户为该类方案支付的完整预算总额（含渠道代理商加价与定制交付）"
+    provider_net:
+      domain_label: "软件厂商纯产品/订阅净营收（ARR / 厂商确认营收）"
+      description: "剔除渠道分销返点与第三方集成转包后的核心软件/云服务净收入"
+    custom_node_examples:
+      - "仅看纯公有云 SaaS 订阅 ARR（剔除私有化本地部署）"
+      - "仅看 API Token 调用支出"
+
+  healthcare_pharma_medtech:
+    label: "医药与医疗器械"
+    end_user_gross:
+      domain_label: "医院与零售药店终端销售额（终端用药/用械规模）"
+      description: "院内招采/医保统筹+自费及院外药店终端最终销售金额"
+    provider_net:
+      domain_label: "药企/械企出厂净营收（两票制出厂口径）"
+      description: "扣除医药商业流通配送加价后的生产企业工业销售营收，对齐年报"
+    custom_node_examples:
+      - "仅看院内医保目录内集采规模"
+      - "仅看院外零售药店与电商 OTC 规模"
+
+  advertising_marketing:
+    label: "广告与营销服务"
+    end_user_gross:
+      domain_label: "广告主总营销投放支出（含代理服务费与返点）"
+      description: "品牌方/广告主在目标媒介渠道上的总投放预算"
+    provider_net:
+      domain_label: "媒体平台广告净收入（扣返点后对齐媒体财报）"
+      description: "扣除代理商返点与流量分成后，媒体/平台实际确认的广告净营收"
+    custom_node_examples:
+      - "仅看效果广告净收入"
+      - "仅看 MCN/达人撮合服务费"
+
+  offline_chain_service:
+    label: "线下实体连锁与本地生活服务（餐饮 / 茶饮 / 酒店 / 美容 / 教培 / 健身）"
+    end_user_gross:
+      domain_label: "全国/目标区域门店终端总营业额（含直营与加盟门店）"
+      description: "消费者在实体门店及外卖渠道的实际消费总流水"
+    provider_net:
+      domain_label: "品牌总部净营收（直营营收 + 加盟费 + 供应链供货净收入）"
+      description: "连锁品牌上市公司报表口径的总部确认营收（不含加盟商留存毛利）"
+    custom_node_examples:
+      - "仅看连锁品牌门店总营业额（剔除单体夫妻店）"
+      - "仅看堂食消费额（剔除外卖）"
+
+# ------------------------------------------------------------------------------
+# 第 3 层：行业预置样例（MVP 仅预置 2 个标杆样例，命中免联网秒出卡）
+# ------------------------------------------------------------------------------
+industry_presets:
+  automotive_nev:
+    display_name: "中国新能源汽车 / 新能源乘用车"
+    keywords: ["新能源汽车", "新能源车", "新能源乘用车", "电动车", "纯电", "插混", "增程", "NEV", "BEV", "PHEV"]
+    archetype: "consumer_manufacturing"
+    registry_industry_tag: "automotive_nev"
+    taxonomy_basis: "工信部《电动汽车术语 GB/T 19596》+ 中汽协/乘联分会车型统计口径"
+    ref_source_ids: ["cn_cpca", "cn_caam", "cn_miit", "cn_samr_std"]
+    ambiguity_checks:
+      - dimension: "车型大类（产业链与颗粒度）"
+        options:
+          - "仅限新能源乘用车（狭义家用车：轿车/SUV/MPV，占总销量约 95%）"
+          - "新能源商用车（客车 + 货车/重卡）"
+          - "全口径新能源汽车（乘用车 + 商用车合并）"
+        stat_cost_note: "乘联分会专注狭义乘用车零售/批发；中汽协覆盖全口径整车产销（含商用车与出口），二者不可混用"
+      - dimension: "动力类型与灰色边缘项"
+        options:
+          - "标准新能源：BEV（纯电）+ PHEV（插混）+ REEV（增程），排除普通油电混动 HEV 与低速老头乐"
+          - "仅纯电动 BEV（排除插混与增程）"
+          - "广义电动化：含普通非插电油混 HEV（极少用，需额外说明）"
+        stat_cost_note: "工信部、中汽协、乘联分会官方“新能源”均统一为 BEV+PHEV+REEV，不含普通 HEV 与低速四轮车"
+    chain_node_overrides:
+      end_user_gross: "国内终端零售额 / 上险实销口径（消费者购车含税成交额，自动剔除出口）"
+      provider_net: "车企国内整车出厂/批发净营收（剔除经销商加价与出口业务）"
+      custom_node_examples:
+        - "国内新能源乘用车零售销量（万辆，纯物理量）"
+        - "厂商国内批售量（含经销商库存变动）"
+
+  pet_food:
+    display_name: "中国宠物食品"
+    keywords: ["宠物食品", "猫粮", "狗粮", "宠物主粮", "宠物零食", "宠物营养品", "宠物粮"]
+    archetype: "consumer_manufacturing"
+    registry_industry_tag: "pet_food"
+    taxonomy_basis: "农业农村部《宠物饲料管理办法》+ 中国饲料工业协会 + 上市宠企招股书/年报口径"
+    ref_source_ids: ["cn_moa", "cn_cfia_feed", "cn_cninfo", "cn_ipo_industry_overview"]
+    ambiguity_checks:
+      - dimension: "产品细分构成（颗粒度层级）"
+        options:
+          - "全口径商业宠物食品（主粮 + 零食 + 营养保健品）"
+          - "仅限宠物主粮（干粮 + 湿粮/主食罐，占商业宠食主体）"
+          - "仅限宠物零食或营养保健品"
+        stat_cost_note: "上市公司年报常按主粮/零食拆分，但多数 A 股宠企年报不单独拆分猫粮 vs 狗粮营收"
+      - dimension: "宠物品种与灰色边缘项"
+        options:
+          - "仅限商业化生产的猫犬宠物食品（排除家庭自制/剩饭非商业喂养、处方粮可选注、排除水族/鸟类/异宠）"
+          - "商业化猫犬食品 + 兽医处方粮"
+          - "仅限猫用食品或仅限犬用食品（提示：供给侧财报拆猫狗需走代理比例拆解）"
+        stat_cost_note: "《中国宠物行业白皮书》偏向 C 端问卷全景消费统计，与饲料工业协会商业标准品统计口径存在天然差异"
+    chain_node_overrides:
+      end_user_gross: "终端零售额（线上电商 + 线下宠物店/商超消费者支付含税总额）"
+      provider_net: "宠物食品品牌/代工厂商境内出厂净营收（不含出口代工 OEM/ODM 部分）"
+      custom_node_examples:
+        - "国内商业宠食生产/消费吨数（万吨，物理量）"
+        - "仅看线上电商渠道终端零售额"
+
+# ------------------------------------------------------------------------------
+# 第 3 层扩展区：用户自定义沉淀（新行业经 Gate 1 确认后可询问是否写入此处）
+# ------------------------------------------------------------------------------
+user_overrides: {}
