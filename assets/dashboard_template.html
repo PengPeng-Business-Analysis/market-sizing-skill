@@ -1979,19 +1979,19 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
     return ast;
   }
 
-  function evalAst(node, env) {
+  function evalAst(node, env, cagrShift = 0) {
     if (node.kind === "num") return node.value;
     if (node.kind === "var") {
       if (!(node.name in env)) throw new Error("Undefined var: " + node.name);
       return Number(env[node.name]);
     }
     if (node.kind === "unary") {
-      const v = evalAst(node.arg, env);
+      const v = evalAst(node.arg, env, cagrShift);
       return node.op === "-" ? -v : +v;
     }
     if (node.kind === "bin") {
-      const l = evalAst(node.left, env);
-      const r = evalAst(node.right, env);
+      const l = evalAst(node.left, env, cagrShift);
+      const r = evalAst(node.right, env, cagrShift);
       let res;
       if (node.op === "+") res = l + r;
       else if (node.op === "-") res = l - r;
@@ -2004,10 +2004,13 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
       return res;
     }
     if (node.kind === "call") {
-      const vals = node.args.map((a) => evalAst(a, env));
+      const vals = node.args.map((a) => evalAst(a, env, cagrShift));
       let res;
       if (node.name === "pow") res = Math.pow(vals[0], vals[1]);
-      else if (node.name === "cagr_project") res = vals[0] * Math.pow(1 + vals[1], vals[2]);
+      else if (node.name === "cagr_project") {
+        const stepExp = cagrShift > 0 ? Math.max(0, vals[2] - cagrShift) : vals[2];
+        res = vals[0] * Math.pow(1 + vals[1], stepExp);
+      }
       else if (node.name === "sum") res = vals.reduce((acc, x) => acc + x, 0);
       else if (node.name === "min") res = Math.min(...vals);
       else if (node.name === "max") res = Math.max(...vals);
@@ -4241,6 +4244,17 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
     return null;
   }
 
+  function hasAnyCagrAstJS(ast) {
+    if (!ast) return false;
+    if (ast.kind === "call") {
+      if (ast.name === "cagr_project" && ast.args && ast.args.length === 3) return true;
+      return (ast.args || []).some(hasAnyCagrAstJS);
+    }
+    if (ast.kind === "bin") return hasAnyCagrAstJS(ast.left) || hasAnyCagrAstJS(ast.right);
+    if (ast.kind === "unary") return hasAnyCagrAstJS(ast.arg);
+    return false;
+  }
+
   function evalPathForecastYearsJS(snap, pid, histYr, fcstYr, histOutId) {
     const pOut = getPathOutputId(pid);
     // Collect all reachable nodes in topological order (supports TAM -> SAM -> SOM upstream node chains!)
@@ -4290,7 +4304,7 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
       const nid = n.id;
       const deps = NODE_DEPS[nid] || [];
       const br = brefMap[nid];
-      const isCagr = Boolean(parseCagrAstJS(NODE_AST[nid]));
+      const isCagr = hasAnyCagrAstJS(NODE_AST[nid]);
       const hasDynDep = deps.some((d) => dynamicNode[d] || dynamicLeaf[d]);
       const hasBr = Boolean(br && (br in snap.baseEnv));
       dynamicNode[nid] = isCagr || hasDynDep || hasBr;
@@ -4340,6 +4354,8 @@ window.__STANDALONE_CONFIG__ = /*__STANDALONE_CONFIG_PLACEHOLDER__*/null;
           const vn = evalAst(cargs[2], evalEnv);
           const stepExp = Math.max(0, vn - (span - t));
           evalEnv[nid] = vb * Math.pow(1 + vr, stepExp);
+        } else if (hasAnyCagrAstJS(ast)) {
+          evalEnv[nid] = evalAst(ast, evalEnv, span - t);
         } else if (hasDynChild || hasVariedDep) {
           evalEnv[nid] = evalAst(ast, evalEnv);
         } else if (br && (br in snap.baseEnv)) {

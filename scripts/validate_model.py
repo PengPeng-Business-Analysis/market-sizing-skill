@@ -25,6 +25,7 @@ import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from urllib.parse import urlparse
 
 try:
     import yaml as _pyyaml  # type: ignore
@@ -920,6 +921,115 @@ VALID_METHOD_TYPES = {
 }
 VALID_ADOPTION_MODES = {"single_anchor", "interval", "dual_caliber"}
 
+# Obvious self-media / community / secondary-aggregator domains that must NOT be tagged as A-tier primary sources
+SUSPECT_A_TIER_DOMAINS = (
+    "toutiao.com",
+    "baijiahao.baidu.com",
+    "zhihu.com",
+    "xueqiu.com",
+    "sohu.com",
+    "163.com",
+    "sina.com.cn",
+    "autohome.com.cn",
+    "dongchedi.com",
+    "yiche.com",
+    "jianshu.com",
+    "csdn.net",
+    "tieba.baidu.com",
+    "xiaohongshu.com",
+    "weibo.com",
+)
+
+
+def _match_suspect_a_domain(url: str) -> Optional[str]:
+    try:
+        host = (urlparse(url.strip()).hostname or "").lower()
+    except Exception:
+        return None
+    if not host:
+        return None
+    for dom in SUSPECT_A_TIER_DOMAINS:
+        if host == dom or host.endswith("." + dom):
+            return dom
+    return None
+
+
+def _inspect_expr_structure(expr_s: str) -> Tuple[bool, bool, bool, List[Tuple[Optional[str], Optional[str], Optional[float]]]]:
+    """
+    Return (has_nested_cagr, has_add_sub, has_mul_div, cagr_calls) for a DSL expression.
+    Each item in cagr_calls is (base_var_or_none, rate_var_or_none, numeric_years_or_none).
+    """
+    tree = parse_dsl_ast(expr_s)
+    body = tree.body
+    has_nested_cagr = False
+    has_add_sub = False
+    has_mul_div = False
+    cagr_calls: List[Tuple[Optional[str], Optional[str], Optional[float]]] = []
+
+    for sub in ast.walk(tree):
+        if isinstance(sub, ast.BinOp):
+            if isinstance(sub.op, (ast.Add, ast.Sub)):
+                has_add_sub = True
+            elif isinstance(sub.op, (ast.Mult, ast.Div)):
+                has_mul_div = True
+        elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "cagr_project" and len(sub.args) == 3:
+            if sub is not body:
+                has_nested_cagr = True
+            b_var = sub.args[0].id if isinstance(sub.args[0], ast.Name) else None
+            r_var = sub.args[1].id if isinstance(sub.args[1], ast.Name) else None
+            n_val: Optional[float] = None
+            if isinstance(sub.args[2], ast.Constant) and isinstance(sub.args[2].value, (int, float)) and not isinstance(sub.args[2].value, bool):
+                n_val = float(sub.args[2].value)
+            cagr_calls.append((b_var, r_var, n_val))
+    return has_nested_cagr, has_add_sub, has_mul_div, cagr_calls
+
+
+def _eval_dsl_ast_at_t0(tree: ast.AST, env: Dict[str, float], span: float) -> float:
+    """Evaluate a validated DSL AST at t=0 (historical baseline year): cagr_project(b, r, n) uses exp=max(0, n-span)."""
+    def _ev(node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return _ev(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return float(node.value)
+        if isinstance(node, ast.Name):
+            return float(env[node.id])
+        if isinstance(node, ast.UnaryOp):
+            v = _ev(node.operand)
+            return -v if isinstance(node.op, ast.USub) else +v
+        if isinstance(node, ast.BinOp):
+            l = _ev(node.left)
+            r = _ev(node.right)
+            if isinstance(node.op, ast.Add):
+                return l + r
+            if isinstance(node.op, ast.Sub):
+                return l - r
+            if isinstance(node.op, ast.Mult):
+                return l * r
+            if isinstance(node.op, ast.Div):
+                if abs(r) < 1e-15:
+                    raise FormulaError("除零错误")
+                return l / r
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            fn = node.func.id
+            args = [_ev(a) for a in node.args]
+            if fn == "cagr_project":
+                step_exp = max(0.0, args[2] - float(span))
+                return args[0] * math.pow(1.0 + args[1], step_exp)
+            if fn == "pow":
+                return math.pow(args[0], args[1])
+            if fn == "sum":
+                return sum(args)
+            if fn == "min":
+                return min(args)
+            if fn == "max":
+                return max(args)
+        raise FormulaError("非法表达式节点")
+
+    res = _ev(tree)
+    if not math.isfinite(res):
+        raise FormulaError("非有限数值")
+    return float(res)
+
 
 def _is_number(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
@@ -1084,6 +1194,15 @@ def validate_model(model: Any) -> Dict[str, Any]:
                 add_warn("SCOPE_SAM_CONSTRAINTS", "market_scope.sam_constraints", "目标层级包含 SAM，建议明确填写 `sam_constraints` 细分约束条件。")
             if "SOM" in all_planned_tiers and not _is_nonempty_str(scope.get("som_constraints")):
                 add_warn("SCOPE_SOM_CONSTRAINTS", "market_scope.som_constraints", "目标层级包含 SOM，建议明确填写 `som_constraints` 短期约束条件。")
+            title_up = str(model.get("title") or "").upper()
+            extra_tiers = [t for t in ("SAM", "SOM") if t in all_planned_tiers]
+            if extra_tiers and "TAM" in title_up and any(t not in title_up for t in extra_tiers):
+                planned_str = "/".join(t for t in ("TAM", "SAM", "SOM") if t in all_planned_tiers)
+                add_warn(
+                    "TITLE_TIER_MISMATCH",
+                    "title",
+                    f"模型已包含 {planned_str} 层级，但标题 `{model.get('title')}` 仍只写到 TAM，建议同步更新标题以免误导读者。",
+                )
 
     # 3. Evidences audit (C-tier ban + required fields)
     evidences = model.get("evidences")
@@ -1114,6 +1233,22 @@ def validate_model(model: Any) -> Dict[str, Any]:
             for req_f in ("chain_stage", "geo_scope", "source_name", "source_ref"):
                 if not _is_nonempty_str(ev.get(req_f)):
                     add_err("EVIDENCE_FIELD_MISSING", f"evidences.{eid}.{req_f}", f"证据缺少必填审计字段 `{req_f}`。")
+            if tier == "A":
+                surl = str(ev.get("source_url") or "").strip()
+                if not surl:
+                    add_warn(
+                        "A_TIER_URL_MISSING",
+                        f"evidences.{eid}.source_url",
+                        "A 级权威证据未填写 `source_url` 原文链接；请补充可核验的一手公开链接以防凭记忆编数（确无公开网页请写清原文档全称）。",
+                    )
+                else:
+                    bad_dom = _match_suspect_a_domain(surl)
+                    if bad_dom:
+                        add_err(
+                            "A_TIER_DOMAIN_SUSPECT",
+                            f"evidences.{eid}.source_url",
+                            f"标为 A 级权威源却指向自媒体/社区/二次聚合域名 `{bad_dom}`；请下钻回溯政府/协会/财报/央媒一手原文链接，或将 `source_tier` 降级为 `B`。",
+                        )
 
     # 4. Assumptions audit (Three-element binding & value+range)
     assumptions = model.get("assumptions")
@@ -1253,11 +1388,14 @@ def validate_model(model: Any) -> Dict[str, Any]:
                 add_err("PATH_TIER_INVALID", f"paths.{path_id}.target_tier", f"路径 `target_tier` 必须为 ACTUAL/ACTUAL_SEGMENT/TAM/SAM/SOM，当前为 {ttier!r}。")
 
             pmeas = infer_path_measurement(pobj, scope_measurement)
+            grp_idx = len(scope_groups.get((tyr, ttier, pmeas), [])) if isinstance(tyr, int) and ttier in VALID_TIERS else 0
+            prole = infer_path_role(path_id, pobj, grp_idx)
             path_meta[path_id] = {
                 "target_year": tyr,
                 "target_tier": ttier,
                 "measurement": pmeas,
                 "method_type": mtype,
+                "role": prole,
             }
             if isinstance(tyr, int) and ttier in VALID_TIERS:
                 scope_groups.setdefault((tyr, ttier, pmeas), []).append(path_id)
@@ -1310,22 +1448,29 @@ def validate_model(model: Any) -> Dict[str, Any]:
                     ref_pid = node_owner_path[var]
                     if ref_pid != owner_pid:
                         ref_meta = path_meta[ref_pid]
-                        same_group = (
+                        same_yt = (
                             ref_meta["target_year"] == owner_meta["target_year"]
                             and ref_meta["target_tier"] == owner_meta["target_tier"]
-                            and ref_meta["measurement"] == owner_meta["measurement"]
                         )
-                        if same_group:
+                        same_group = same_yt and ref_meta["measurement"] == owner_meta["measurement"]
+                        cross_role_same_yt = same_yt and ref_meta.get("role") != owner_meta.get("role")
+                        if same_group or cross_role_same_yt:
                             add_err(
                                 "SIBLING_PATH_CROSS_REF",
                                 f"paths.{owner_pid}.nodes.{nid}",
                                 f"禁止交叉验证路径互相引用：节点 `{nid}` 引用了同口径竞争路径 `{ref_pid}` 的节点 `{var}`（违反双路径独立性）。",
                             )
                         else:
-                            # Allow TAM -> SAM -> SOM funnel attachment within same year, or cross-year base projection
+                            # Allow TAM -> SAM -> SOM funnel attachment, cross-year projection, and same-side volume -> value reuse
                             o_t = TIER_ORDER.get(owner_meta["target_tier"], 9)
                             r_t = TIER_ORDER.get(ref_meta["target_tier"], 9)
-                            if ref_meta["target_year"] == owner_meta["target_year"] and r_t >= o_t:
+                            is_same_side_vol_to_val = (
+                                same_yt
+                                and ref_meta["measurement"] == "volume"
+                                and owner_meta["measurement"] == "value"
+                                and ref_meta.get("role") == owner_meta.get("role")
+                            )
+                            if ref_meta["target_year"] == owner_meta["target_year"] and r_t >= o_t and not is_same_side_vol_to_val:
                                 add_warn(
                                     "UNUSUAL_CROSS_PATH_REF",
                                     f"paths.{owner_pid}.nodes.{nid}",
@@ -1353,7 +1498,54 @@ def validate_model(model: Any) -> Dict[str, Any]:
             if color[nid] == 0:
                 _dfs(nid, [nid])
 
-        # Dual-path pairing & anti-pseudo-triangulation check
+        # 5b. Domain-agnostic node layering & AST hygiene checks (prevents flat monolithic formulas & broken multi-year unfolding)
+        path_cagr_bases: Dict[str, Set[str]] = {}
+        for pid, pobj in paths.items():
+            if not isinstance(pobj, dict):
+                continue
+            pnodes = pobj.get("nodes") or []
+            p_out_id = get_path_output_node_id(pobj)
+            p_tyr = pobj.get("target_year")
+            is_fcst_p = isinstance(p_tyr, int) and horizon_years.get(p_tyr) != "historical"
+            cagr_bases: Set[str] = set()
+            for node in pnodes:
+                if not isinstance(node, dict) or not node.get("id"):
+                    continue
+                nid = str(node["id"])
+                expr_s = str(node.get("expr") or "").strip()
+                if not expr_s:
+                    continue
+                try:
+                    has_nested_cagr, has_add_sub, has_mul_div, cagr_calls = _inspect_expr_structure(expr_s)
+                except FormulaError:
+                    continue
+                for b_var, _r_var, _n_val in cagr_calls:
+                    if b_var:
+                        cagr_bases.add(b_var)
+                if has_nested_cagr:
+                    add_err(
+                        "NESTED_CAGR_PROJECT",
+                        f"paths.{pid}.nodes.{nid}.expr",
+                        f"节点 `{nid}` 将 `cagr_project(...)` 嵌套在复合算式中；请把每个复合增长外推单独拆成一个 `node`（如 `expr: \"cagr_project(基数, 增速, 年数)\"`），确保逐年演变表正常分层与精确展开。",
+                    )
+                deps = node_deps.get(nid, [])
+                direct_asmp_refs = [v for v in deps if v in asmp_map]
+                has_child_node = any(v in all_nodes for v in deps)
+                if is_fcst_p and nid == p_out_id and (not has_child_node) and has_add_sub and has_mul_div and len(direct_asmp_refs) >= 5:
+                    add_err(
+                        "MONOLITHIC_NODE_EXPR",
+                        f"paths.{pid}.nodes.{nid}.expr",
+                        f"输出节点 `{nid}` 将加减与乘除混合的 {len(direct_asmp_refs)} 个底层参数硬塞入单一公式，导致表视图和逻辑树无法分层；请按自然业务中间量（如分项小计、物理总量、单价等）拆分为多级 `nodes`。",
+                    )
+                elif (not has_child_node) and ((has_add_sub and has_mul_div and len(direct_asmp_refs) >= 4) or len(direct_asmp_refs) >= 6):
+                    add_warn(
+                        "NODE_DECOMPOSITION_SUGGESTED",
+                        f"paths.{pid}.nodes.{nid}.expr",
+                        f"节点 `{nid}` 单行直连 {len(direct_asmp_refs)} 个底层参数且未拆中间节点，建议按有独立业务含义的中间量拆出子节点，提升可读性。",
+                    )
+            path_cagr_bases[str(pid)] = cagr_bases
+
+        # Dual-path pairing, anti-pseudo-triangulation, historical purity & dual-metric linkage checks
         def _collect_leaf_assumptions(nid: str, visited: Optional[Set[str]] = None) -> Set[str]:
             if visited is None:
                 visited = set()
@@ -1368,6 +1560,67 @@ def validate_model(model: Any) -> Dict[str, Any]:
                     leaves |= _collect_leaf_assumptions(v, visited)
             return leaves
 
+        def _collect_reachable_nodes(nid: str, visited: Optional[Set[str]] = None) -> Set[str]:
+            if visited is None:
+                visited = set()
+            if nid in visited or nid not in all_nodes:
+                return set()
+            visited.add(nid)
+            out_s: Set[str] = {nid}
+            for v in node_deps.get(nid, []):
+                if v in all_nodes:
+                    out_s |= _collect_reachable_nodes(v, visited)
+            return out_s
+
+        # Historical actual paths should not smuggle ungrounded placeholder guesses as "actuals"
+        for pid, pobj in paths.items():
+            if not isinstance(pobj, dict):
+                continue
+            ttier = str(pobj.get("target_tier") or "").upper()
+            if ttier in ("ACTUAL", "ACTUAL_SEGMENT"):
+                out_id = get_path_output_node_id(pobj)
+                if out_id:
+                    ph_leaves = sorted(
+                        aid for aid in _collect_leaf_assumptions(out_id)
+                        if str((asmp_map.get(aid) or {}).get("derivation_type") or "").lower() == "placeholder"
+                        or (asmp_map.get(aid) or {}).get("needs_research") is True
+                    )
+                    if ph_leaves:
+                        add_warn(
+                            "ACTUAL_CONTAINS_PLACEHOLDER",
+                            f"paths.{pid}",
+                            f"历史实绩路径 `{pid}`（{ttier}）引用了经验估算假设 {ph_leaves}；历史实绩建议仅采信权威统计/一手数据，避免将猜测拼成「历史实绩」。",
+                        )
+
+        # Dual-metric (both volume & value) check: forecast value paths should expose/reuse the volume intermediate node
+        for (yr, tier, meas), pids in scope_groups.items():
+            if meas != "value" or horizon_years.get(yr) == "historical":
+                continue
+            vol_pids = scope_groups.get((yr, tier, "volume")) or []
+            if not vol_pids:
+                continue
+            vol_units = {
+                str(all_nodes[get_path_output_node_id(paths[vp])].get("unit") or "").strip()
+                for vp in vol_pids
+                if get_path_output_node_id(paths[vp]) in all_nodes
+            }
+            vol_units.discard("")
+            if not vol_units:
+                continue
+            for vp_val in pids:
+                out_val = get_path_output_node_id(paths[vp_val])
+                if not out_val:
+                    continue
+                reach_nids = _collect_reachable_nodes(out_val)
+                reach_units = {str(all_nodes[rn].get("unit") or "").strip() for rn in reach_nids}
+                if reach_units.isdisjoint(vol_units):
+                    add_warn(
+                        "VALUE_PATH_MISSING_VOLUME_NODE",
+                        f"paths.{vp_val}",
+                        f"同口径已测算物理量（单位 {sorted(vol_units)}），但金额路径 `{vp_val}` 未拆出或复用对应物理量中间节点；建议显式保留物理量中间层，使金额表完整呈现「量→额」层级与历史衔接。",
+                    )
+
+        _trend_kw = ("cagr", "增速", "增长率", "变动率", "asp", "均价", "单价", "arpu", "arppu", "price")
         for (yr, tier, meas), pids in scope_groups.items():
             if len(pids) < 2:
                 if horizon_years.get(yr) != "historical":
@@ -1393,6 +1646,31 @@ def validate_model(model: Any) -> Dict[str, Any]:
                             f"paths({yr}:{tier}:{meas})",
                             f"路径 `{p1}` 与 `{p2}` 同属 `{m1}` 且共用核心假设 {sorted(shared)}，请核查是否存在伪交叉验证风险。",
                         )
+                    # Cross-method shared trend/pricing check on base forecast tier (skip SAM/SOM funnel filters when TAM exists)
+                    has_tam_same_yr = (yr, "TAM", meas) in scope_groups
+                    is_base_fcst_tier = horizon_years.get(yr) != "historical" and (tier == "TAM" or (tier == "SAM" and not has_tam_same_yr))
+                    if is_base_fcst_tier:
+                        shared_trends = sorted(
+                            aid for aid in shared
+                            if str((asmp_map.get(aid) or {}).get("derivation_type") or "").lower() != "direct"
+                            and any(k in f"{aid} {(asmp_map.get(aid) or {}).get('label', '')}".lower() for k in _trend_kw)
+                        )
+                        if shared_trends:
+                            add_warn(
+                                "SHARED_FORECAST_DRIVER",
+                                f"paths({yr}:{tier}:{meas})",
+                                f"两条交叉验证路径 `{p1}` 与 `{p2}` 共用核心预测趋势/价格假设 {shared_trends}，校验独立性偏弱；建议校验路径改用不同维度驱动或显性说明共用前提。",
+                            )
+                        mirrored_bases = sorted(
+                            b for b in (path_cagr_bases.get(p1, set()) & path_cagr_bases.get(p2, set()))
+                            if any(k in f"{b} {(asmp_map.get(b) or {}).get('label', '')}".lower() for k in ("asp", "均价", "单价", "arpu", "price", "客单"))
+                        )
+                        if mirrored_bases:
+                            add_warn(
+                                "MIRRORED_CAGR_DRIVER",
+                                f"paths({yr}:{tier}:{meas})",
+                                f"路径 `{p1}` 与 `{p2}` 均以同一基线变量 {mirrored_bases} 做复合增速外推（仅微调斜率），定价端属伪独立；建议校验路径改用分结构加权等不同维度定价。",
+                            )
 
         # 6. Ruler 2 Static Cross-Year Guard (for `*` and `/` outside cagr_project base)
         def _get_direct_years(var: str, visited: Optional[Set[str]] = None) -> Tuple[Set[int], bool]:
@@ -1630,6 +1908,108 @@ def validate_model(model: Any) -> Dict[str, Any]:
                             f"historical_series.metrics.{ms}",
                             f"`historical_series.metrics.{ms}` 未被任何预测节点/假设通过 `baseline_ref` 或 `cagr_project` 关联，表 1 对应行的历史列将显示为 `—`；建议在对应预测节点（如销量/规模中间节点）补充 `baseline_ref: \"{ms}\"`。",
                         )
+
+            # 7c. Starting-line reconciliation check (BASE_YEAR_IMPLICIT_DRIFT):
+            # Only applies to forecast paths whose non-rate leaves are all anchored to hist_yr (e.g. segment-summation compounding from hist_yr),
+            # ensuring sub-segment starting values sum cleanly to the historical actual baseline without hidden base drift.
+            _eval_blocking_codes = {"DSL_INVALID", "UNDEFINED_VARIABLE", "CYCLIC_DEPENDENCY", "ASSUMPTION_VALUE_INVALID", "INVALID_PATHS", "INVALID_ASSUMPTIONS"}
+            has_eval_blocker = any(e["code"] in _eval_blocking_codes for e in errors)
+            if not has_eval_blocker and h_years and f_years:
+                hist_yr = h_years[-1]
+                span_yr = float(fcst_yr - hist_yr)
+                # Build base_env at current values to evaluate historical actuals & t=0 forecast paths
+                try:
+                    base_vals_env: Dict[str, float] = {
+                        aid: float(a["value"]) for aid, a in asmp_map.items() if _is_number(a.get("value"))
+                    }
+                    # Topological order of all_nodes
+                    _tvis: Set[str] = set()
+                    _tord: List[str] = []
+
+                    def _tdfs(u: str) -> None:
+                        if u in _tvis or u not in all_nodes:
+                            return
+                        _tvis.add(u)
+                        for dep in node_deps.get(u, []):
+                            if dep in all_nodes:
+                                _tdfs(dep)
+                        _tord.append(u)
+
+                    for nid_k in all_nodes:
+                        _tdfs(nid_k)
+
+                    eval_base_env = dict(base_vals_env)
+                    for nid_k in _tord:
+                        eval_base_env[nid_k] = eval_dsl_ast(parse_dsl_ast(str(all_nodes[nid_k].get("expr") or "")), eval_base_env)
+
+                    # Map historical actual outputs per measurement
+                    hist_actual_val: Dict[str, float] = {}
+                    for meas_k in ("value", "volume"):
+                        hpids = scope_groups.get((hist_yr, "ACTUAL", meas_k)) or scope_groups.get((hist_yr, "TAM", meas_k)) or []
+                        if hpids:
+                            hout = get_path_output_node_id(paths[hpids[0]])
+                            if hout and hout in eval_base_env and abs(eval_base_env[hout]) > 1e-12:
+                                hist_actual_val[meas_k] = eval_base_env[hout]
+
+                    # Build t=0 env (assumptions with baseline_ref/baseline_value reset to hist_yr value)
+                    t0_asmp_env = dict(base_vals_env)
+                    for aid, aobj in asmp_map.items():
+                        abref = str(aobj.get("baseline_ref") or "").strip()
+                        abval = aobj.get("baseline_value")
+                        if abref and abref in eval_base_env:
+                            t0_asmp_env[aid] = float(eval_base_env[abref])
+                        elif _is_number(abval):
+                            t0_asmp_env[aid] = float(abval)
+
+                    for meas_k, actual_v in hist_actual_val.items():
+                        fpids = scope_groups.get((fcst_yr, "TAM", meas_k)) or []
+                        for fpid in fpids:
+                            fout = get_path_output_node_id(paths[fpid])
+                            if not fout:
+                                continue
+                            reach_nids = _collect_reachable_nodes(fout)
+                            # Collect cagr base/rate vars inside this path's reachable nodes
+                            p_cagr_bases: Set[str] = set()
+                            p_cagr_rates: Set[str] = set()
+                            for rn in reach_nids:
+                                _, _, _, ccalls = _inspect_expr_structure(str(all_nodes[rn].get("expr") or ""))
+                                for bv, rv, nv in ccalls:
+                                    if bv and nv is not None and nv >= span_yr - 1e-6:
+                                        p_cagr_bases.add(bv)
+                                    if rv:
+                                        p_cagr_rates.add(rv)
+                            reach_leaves = _collect_leaf_assumptions(fout)
+                            all_anchored = bool(reach_leaves)
+                            for aid in reach_leaves:
+                                if aid in p_cagr_rates:
+                                    continue
+                                aobj = asmp_map.get(aid) or {}
+                                has_bl = _is_nonempty_str(aobj.get("baseline_ref")) or _is_number(aobj.get("baseline_value"))
+                                is_hist_direct = (
+                                    str(aobj.get("derivation_type") or "").lower() == "direct"
+                                    and any((ev_map.get(str(eid)) or {}).get("stat_year") == hist_yr for eid in (aobj.get("evidence_ids") or []))
+                                )
+                                if not (aid in p_cagr_bases or has_bl or is_hist_direct):
+                                    all_anchored = False
+                                    break
+                            if not all_anchored:
+                                continue
+                            t0_env = dict(t0_asmp_env)
+                            for nid_k in _tord:
+                                if nid_k in reach_nids:
+                                    t0_env[nid_k] = _eval_dsl_ast_at_t0(parse_dsl_ast(str(all_nodes[nid_k].get("expr") or "")), t0_env, span_yr)
+                            implied_v = t0_env.get(fout)
+                            if implied_v is not None and math.isfinite(implied_v):
+                                drift = abs(implied_v - actual_v) / abs(actual_v)
+                                if drift > 0.03:
+                                    u_s = str(all_nodes[fout].get("unit") or "")
+                                    add_warn(
+                                        "BASE_YEAR_IMPLICIT_DRIFT",
+                                        f"paths.{fpid}",
+                                        f"起跑线核账告警：路径 `{fpid}` 退回 {hist_yr} 基线年（增长 0 年）时隐含总盘为 {implied_v:,.1f} {u_s}，与 {hist_yr}A 实际总盘 {actual_v:,.1f} {u_s} 偏差 {drift * 100:.1f}%（>3%）；请核对各细分起步量/均价加总是否与基线大盘对平。",
+                                    )
+                except Exception:
+                    pass
 
     # 8. Changelog check
     changelog = model.get("changelog")

@@ -110,7 +110,7 @@ description: >-
 5. **落盘 `model.yaml`（`status: draft`）并执行确定性初算**：
    - 运行静态门禁校验：
      `py -3 <skill_dir>/scripts/validate_model.py --model <task_dir>/model.yaml`
-     （若返回非 0，逐项修复直至通过；严禁忽略跨年硬除或 C 级源报错）。
+     （若返回非 0，逐项修复全部 Error 直至通过；对所有 Warning——如起跑线核账、节点分层、交叉独立性、A 级源原文链接、历史实绩纯净度与标题层级同步——亦须逐项核查消除，确有充分理由保留的须在汇报中向用户显性说明）。
    - 运行确定性计算并编译 Gate 3 审视用草稿工作台 `<task_dir>/draft_dashboard.html`：
      `py -3 <skill_dir>/scripts/calc.py --model <task_dir>/model.yaml --mode audit`
    - 输出 1~2 句 S3 精简进度播报，直接进入 S4。

@@ -915,8 +915,19 @@ def compute_model(model: Dict[str, Any]) -> Dict[str, Any]:
             amode = str(sc_ad.get("adoption_mode") or ad.get("adoption_mode") or "interval").lower()
             primary_pid = str(sc_ad.get("primary_path") or ad.get("primary_path") or "")
             if primary_pid not in (pid_a, pid_b):
-                # Tie-breaker per PDD 4.5: higher hard_data_ratio, else finer granularity (more leaves)
-                primary_pid = pid_a if (pa["hard_data_ratio"], len(pa["reachable_leaves"])) >= (pb["hard_data_ratio"], len(pb["reachable_leaves"])) else pid_b
+                # Respect explicit role=path_a (Gate 2 approved primary path, matching JS engine) to prevent a
+                # flat multi-variable Path B from hijacking Table 1; tie-break by (hard_data_ratio, node_count, leaves) only when roles tie.
+                if pa["role"] == "path_a" and pb["role"] != "path_a":
+                    primary_pid = pid_a
+                elif pb["role"] == "path_a" and pa["role"] != "path_a":
+                    primary_pid = pid_b
+                else:
+                    primary_pid = (
+                        pid_a
+                        if (pa["hard_data_ratio"], len(pa["nodes"]), len(pa["reachable_leaves"]))
+                        >= (pb["hard_data_ratio"], len(pb["nodes"]), len(pb["reachable_leaves"]))
+                        else pid_b
+                    )
             primary_p = computed_paths[primary_pid]
 
             if amode == "single_anchor":
@@ -1365,6 +1376,76 @@ def _parse_cagr_call(expr: str) -> Optional[Tuple[ast.AST, ast.AST, ast.AST]]:
     return None
 
 
+def _has_any_cagr_call(tree: ast.AST) -> bool:
+    for sub in ast.walk(tree):
+        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "cagr_project" and len(sub.args) == 3:
+            return True
+    return False
+
+
+def _eval_dsl_ast_shifted(tree: ast.AST, env: Dict[str, float], cagr_shift: float = 0.0) -> float:
+    """Evaluate a validated DSL AST while shifting every cagr_project(b, r, n) exponent to max(0, n - cagr_shift)."""
+    if cagr_shift <= 0.0:
+        return eval_dsl_ast(tree, env)
+
+    def _ev(node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return _ev(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return float(node.value)
+        if isinstance(node, ast.Name):
+            if node.id not in env:
+                raise FormulaError(f"未定义变量 `{node.id}`")
+            return float(env[node.id])
+        if isinstance(node, ast.UnaryOp):
+            v = _ev(node.operand)
+            if isinstance(node.op, ast.UAdd):
+                return +v
+            if isinstance(node.op, ast.USub):
+                return -v
+            raise FormulaError("不支持的一元运算符")
+        if isinstance(node, ast.BinOp):
+            l = _ev(node.left)
+            r = _ev(node.right)
+            if isinstance(node.op, ast.Add):
+                res = l + r
+            elif isinstance(node.op, ast.Sub):
+                res = l - r
+            elif isinstance(node.op, ast.Mult):
+                res = l * r
+            elif isinstance(node.op, ast.Div):
+                if abs(r) < 1e-15:
+                    raise FormulaError("除零错误")
+                res = l / r
+            else:
+                raise FormulaError("不支持的二元运算符")
+            if not math.isfinite(res):
+                raise FormulaError("计算结果非有限数值")
+            return float(res)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            fn = node.func.id
+            args = [_ev(a) for a in node.args]
+            if fn == "cagr_project":
+                step_exp = max(0.0, args[2] - float(cagr_shift))
+                res = args[0] * math.pow(1.0 + args[1], step_exp)
+            elif fn == "pow":
+                res = math.pow(args[0], args[1])
+            elif fn == "sum":
+                res = sum(args)
+            elif fn == "min":
+                res = min(args)
+            elif fn == "max":
+                res = max(args)
+            else:
+                raise FormulaError(f"禁止调用函数 `{fn}`")
+            if not math.isfinite(res):
+                raise FormulaError(f"函数 `{fn}` 结果非有限数值")
+            return float(res)
+        raise FormulaError(f"非法 AST 节点: {type(node).__name__}")
+
+    return _ev(tree)
+
+
 def _eval_path_forecast_years(
     cm: CompiledModel,
     base_env: Dict[str, float],
@@ -1374,14 +1455,35 @@ def _eval_path_forecast_years(
     hist_out_id: Optional[str] = None,
 ) -> Tuple[Dict[int, Dict[str, float]], Dict[str, Optional[str]]]:
     """
-    Deterministically evaluate every assumption & node in `pid` for each forecast
-    year y in [hist_yr+1 .. fcst_yr], guaranteeing exact column closure (`0.00e+00`)
-    and supporting both node-level and assumption-level `baseline_ref` / `baseline_value`
-    as well as shifted `cagr_project(base, rate, N)` exponents (e.g. N=4 for start-of-year).
+    Deterministically evaluate every assumption & reachable node in `pid` for each forecast
+    year y in [hist_yr+1 .. fcst_yr], guaranteeing exact column closure (`0.00e+00`),
+    supporting upstream cross-path node chains (e.g. volume->value or TAM->SAM),
+    node/assumption `baseline_ref`/`baseline_value`, and both top-level & nested `cagr_project`.
     """
-    p_nodes = cm.paths[pid].get("nodes") or []
-    p_node_ids = {str(n["id"]) for n in p_nodes}
+    p_nodes_raw = cm.paths[pid].get("nodes") or []
     p_out = get_path_output_node_id(cm.paths[pid])
+
+    # Collect all reachable nodes in topological order (parity with JS evalPathForecastYearsJS)
+    p_nodes: List[Dict[str, Any]] = []
+    eval_node_set: set = set()
+    visited_topo: set = set()
+
+    def _collect_topo(nid: Optional[str]) -> None:
+        if not nid or nid in visited_topo or nid not in cm.nodes:
+            return
+        visited_topo.add(nid)
+        for dep in cm.node_deps.get(nid, []):
+            if dep in cm.nodes:
+                _collect_topo(dep)
+        p_nodes.append(cm.nodes[nid])
+        eval_node_set.add(nid)
+
+    if p_out:
+        _collect_topo(p_out)
+    for n in p_nodes_raw:
+        nid = str(n["id"])
+        if nid not in eval_node_set:
+            _collect_topo(nid)
 
     baseline_ref_map: Dict[str, Optional[str]] = {}
     for n in p_nodes:
@@ -1404,6 +1506,7 @@ def _eval_path_forecast_years(
     for y in range(hist_yr + 1, fcst_yr + 1):
         t = y - hist_yr
         frac = t / float(span)
+        cagr_shift = float(span - t)
         env_y: Dict[str, float] = dict(base_env)
 
         # Step 1: Smoothly evolve assumptions that declare baseline_ref or baseline_value
@@ -1423,7 +1526,7 @@ def _eval_path_forecast_years(
                     else:
                         env_y[aid] = v0 * math.pow(v1 / v0, frac)
 
-        # Step 2: Evaluate path nodes in topological order
+        # Step 2: Evaluate reachable nodes in topological order
         for n in p_nodes:
             nid = str(n["id"])
             if y == fcst_yr:
@@ -1431,7 +1534,7 @@ def _eval_path_forecast_years(
                 continue
             expr = str(n.get("expr") or "")
             deps = cm.node_deps.get(nid, [])
-            has_p_child = any(d in p_node_ids for d in deps)
+            has_p_child = any(d in eval_node_set for d in deps)
             has_varied_dep = any(abs(env_y.get(d, 0.0) - base_env.get(d, 0.0)) > 1e-12 for d in deps)
             bref = baseline_ref_map.get(nid)
 
@@ -1440,8 +1543,10 @@ def _eval_path_forecast_years(
                 v_base = eval_dsl_ast(ast.Expression(body=cargs[0]), env_y)
                 v_rate = eval_dsl_ast(ast.Expression(body=cargs[1]), env_y)
                 v_n = eval_dsl_ast(ast.Expression(body=cargs[2]), env_y)
-                step_exp = max(0.0, v_n - float(span - t))
+                step_exp = max(0.0, v_n - cagr_shift)
                 env_y[nid] = v_base * math.pow(1.0 + v_rate, step_exp)
+            elif _has_any_cagr_call(cm.node_ast[nid]):
+                env_y[nid] = _eval_dsl_ast_shifted(cm.node_ast[nid], env_y, cagr_shift)
             elif has_p_child or has_varied_dep:
                 env_y[nid] = eval_dsl_ast(cm.node_ast[nid], env_y)
             elif bref and bref in base_env:
